@@ -56,13 +56,28 @@ export function newerThan(a: { clock: number; peer: string }, b?: ItemVersion): 
   return a.clock > b.clock || (a.clock === b.clock && a.peer > b.peer);
 }
 
+/**
+ * Replace the items of `arr` that `items` names and append the ones it doesn't, without
+ * allocating anything when there is nothing to do (`arr` comes back by identity then).
+ * Written as one pass with no intermediate id array/set because the reducer runs this over
+ * every undo snapshot on every remote batch (see rebaseHistory), i.e. hundreds of times a
+ * second while a peer drags a shape — the obvious `arr.map` + `new Set(arr.map(id))` version
+ * costs ~5x more, all of it garbage.
+ */
 function upsert<T extends { id: string }>(arr: T[], items: T[]): T[] {
   if (!items.length) return arr;
-  const byId = new Map(items.map((x) => [x.id, x]));
-  const existing = new Set(arr.map((x) => x.id));
-  const out = arr.map((x) => byId.get(x.id) ?? x);
-  for (const x of items) if (!existing.has(x.id)) out.push(x);
-  return out;
+  const pending = new Map(items.map((x) => [x.id, x]));
+  let out: T[] | null = null;
+  for (let i = 0; i < arr.length; i++) {
+    const replacement = pending.get(arr[i].id);
+    if (replacement === undefined) continue;
+    if (!out) out = arr.slice();
+    out[i] = replacement;
+    // Consumed in place, so whatever is left in `pending` is what has to be appended.
+    pending.delete(arr[i].id);
+  }
+  if (!pending.size) return out ?? arr;
+  return [...(out ?? arr), ...pending.values()];
 }
 
 /** Reorder `arr` to match `order`; ids not in `order` (concurrent local adds the
@@ -74,16 +89,26 @@ function reorderTo<T extends { id: string }>(arr: T[], order: string[]): T[] {
   return [...listed, ...unlisted];
 }
 
+/** Filter out the deleted ids, returning `arr` itself when it holds none of them. */
+function without<T extends { id: string }>(arr: T[], del: Set<string>): T[] {
+  const kept = arr.filter((x) => !del.has(x.id));
+  return kept.length === arr.length ? arr : kept;
+}
+
 /** Apply an arbitrated batch of remote changes to a doc. Pure — the reducer uses
  * this so remote edits always land on the *current* doc, never a stale snapshot. */
 export function applyOps(doc: Doc, ops: AppliedOps): Doc {
   const del = new Set(ops.deletes);
-  let shapes = del.size ? doc.shapes.filter((s) => !del.has(s.id)) : doc.shapes;
-  let connectors = del.size ? doc.connectors.filter((c) => !del.has(c.id)) : doc.connectors;
+  let shapes = del.size ? without(doc.shapes, del) : doc.shapes;
+  let connectors = del.size ? without(doc.connectors, del) : doc.connectors;
   shapes = upsert(shapes, ops.shapes);
   connectors = upsert(connectors, ops.connectors);
   if (ops.shapeOrder) shapes = reorderTo(shapes, ops.shapeOrder);
   if (ops.connectorOrder) connectors = reorderTo(connectors, ops.connectorOrder);
+  // Identity back when the batch turned out to have nothing for this doc — which happens a
+  // lot once the reducer replays a batch over docs the local user isn't looking at (undo
+  // history: a delete of an item a given snapshot never held).
+  if (shapes === doc.shapes && connectors === doc.connectors) return doc;
   return { shapes, connectors };
 }
 

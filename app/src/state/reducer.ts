@@ -491,6 +491,21 @@ function endTransient(state: EditorState, extra?: Partial<EditorState>): EditorS
   };
 }
 
+/** Carry a batch of remote edits through a stack of doc snapshots (see COLLAB_OPS). Runs on
+ * every batch — up to ~12/s per peer mid-drag — over up to UNDO_LIMIT entries, which is why
+ * applyOps/upsert are written to touch nothing and allocate nothing for a snapshot the batch
+ * doesn't reach (a doc that already matches comes back by identity). */
+function rebaseHistory(stack: Doc[], ops: AppliedOps): Doc[] {
+  return stack.map((d) => applyOps(d, ops));
+}
+
+/** Drop hint badges for items a peer deleted; null once there's nothing left to jump to. */
+function pruneHint(hint: EditorState['hint'], removed: Set<string>): EditorState['hint'] {
+  if (!hint || !hint.entries.some((e) => removed.has(e.id))) return hint;
+  const entries = hint.entries.filter((e) => !removed.has(e.id));
+  return entries.length ? { ...hint, entries } : null;
+}
+
 /** Cancel a transient op: restore the doc snapshot. */
 function cancelTransient(state: EditorState, extra?: Partial<EditorState>): EditorState {
   return {
@@ -1728,9 +1743,12 @@ function reduceCore(state: EditorState, action: Action): EditorState {
       const orig = findShape(src, action.id);
       if (!orig) return state;
       const baseIds = state.selectedIds.includes(action.id) ? state.selectedIds : [action.id];
-      // `src` is the doc snapshot frozen at DRAG_START and stays fixed for the whole drag, so
-      // re-deriving frame membership from it on every move event always yields the same set —
-      // containment is decided once, at drag start.
+      // `src` is the doc snapshot taken at DRAG_START, so re-deriving frame membership from it
+      // on every move event yields the same set throughout the drag — containment is decided
+      // once, at drag start. The one thing that does move it is a peer's edit arriving mid-drag
+      // (COLLAB_OPS rebases `base` onto it, deliberately: the alternative is rolling their work
+      // back out of the doc and broadcasting that as a delete), so a shape a peer drops inside
+      // the frame mid-drag joins the drag.
       const ids = frameContainedIds(src, baseIds);
       return {
         ...state,
@@ -2176,9 +2194,30 @@ function reduceCore(state: EditorState, action: Action): EditorState {
     case 'COLLAB_OPS': {
       const doc = applyOps(state.doc, action.ops);
       const removed = new Set(action.ops.deletes);
+      // A hint badge or a context menu aimed at an item a peer just deleted goes with it, for
+      // the same reason selectedIds is filtered below: the badge stays drawn otherwise, and
+      // typing its letter selects an id the doc no longer has.
+      const hint = pruneHint(state.hint, removed);
       return {
         ...state,
         doc,
+        hint,
+        mode: state.mode === 'hint' && !hint ? 'normal' : state.mode,
+        contextMenu: state.contextMenu?.id && removed.has(state.contextMenu.id) ? null : state.contextMenu,
+        // A live-preview session in flight (drag, resize, sidebar field) rebuilds the doc
+        // from `base` on every update, so the peer's edits have to land there too. Without
+        // this the next mouse move rolls them back out of the doc — and the next diff
+        // broadcasts that rollback as a *delete* of their work. Identity is preserved when
+        // the session hasn't changed anything yet (`base === doc`), so commitBase can still
+        // tell "nothing happened" from a real edit and skip the empty undo step.
+        base: state.base === null ? null : state.base === state.doc ? doc : applyOps(state.base, action.ops),
+        // Same reasoning one step further back: every snapshot already on the history stacks
+        // predates this batch, so undoing onto one would take the peer's edit back out along
+        // with the local edit it exists to undo — and broadcast that as a delete. Rebasing
+        // them keeps `u` meaning "take back *my* edit", which is what the comment above says
+        // undo is for.
+        undo: rebaseHistory(state.undo, action.ops),
+        redo: rebaseHistory(state.redo, action.ops),
         selectedIds: state.selectedIds.filter((id) => !removed.has(id)),
         selectionHistory: state.selectionHistory
           .map((sel) => sel.filter((id) => !removed.has(id)))
@@ -2190,10 +2229,36 @@ function reduceCore(state: EditorState, action: Action): EditorState {
      * (App.tsx already confirms before joining if there are unsaved changes): every doc
      * reachable via undo while in a room must itself be a room-derived state, or an undo
      * back to pre-join content would get diffed and broadcast like a real edit — silently
-     * replacing every other peer's work with clock values that win LWW. Doesn't touch
-     * savedDoc — the adopted doc counts as unsaved changes. */
+     * replacing every other peer's work with clock values that win LWW.
+     *
+     * The gesture/edit session in flight goes out with them, and for the same reason: `base`
+     * is the pre-join doc, and every live-preview action rebuilds the doc from it — DRAG_MOVE
+     * and friends on every update, cancelTransient/commitInsert wholesale when the session
+     * ends on a shape the room's doc doesn't have. A joiner who was mid-drag — or just
+     * mid-label, since clicking out a shape opens an insert session that lasts as long as the
+     * typing does — would otherwise replace the room's document with their pre-join one on the
+     * very next event, and broadcast that as a delete of everyone else's work. `base: null`
+     * before cancelTransient so it drops the session instead of restoring it.
+     *
+     * Doesn't touch savedDoc — the adopted doc counts as unsaved changes. */
     case 'COLLAB_DOC':
-      return { ...state, doc: action.doc, undo: [], redo: [], selectedIds: [], msg: action.msg };
+      return cancelTransient(
+        { ...state, doc: action.doc, base: null },
+        {
+          undo: [],
+          redo: [],
+          selectedIds: [],
+          activeId: null,
+          // The command line and the search prompt aren't doc-bound sessions, and the snapshot
+          // can land seconds into typing one (SNAPSHOT_HOLD_MS), so they survive the swap
+          // rather than silently eating the keystrokes that went into them.
+          mode: state.mode === 'command' || state.mode === 'search' ? state.mode : 'normal',
+          // Both index into the doc that just got replaced.
+          hint: null,
+          contextMenu: null,
+          msg: action.msg,
+        },
+      );
 
     case 'MSG':
       return { ...state, msg: action.msg };

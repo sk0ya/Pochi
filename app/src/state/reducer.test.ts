@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { initialState, reduce, TOOL_KEYS } from './reducer';
 import type { EditorState } from './reducer';
 import { connectorPath, inscribedBox, labelBox, labelCenter, labelMaxWidth, shapeAt, wrapLabel } from '../model/doc';
+import { applyOps, SyncEngine } from '../collab/sync';
+import type { SyncOps } from '../collab/sync';
 import type { Connector, Doc, Pt, Shape } from '../model/types';
 import { GRID, snapPt } from '../model/types';
 
@@ -1830,5 +1832,360 @@ describe('SET_TEXT_ALIGN', () => {
     state = reduce(state, { type: 'SET_TEXT_ALIGN', ids: ['s1', 'c1'], textAlign: 'left' });
     expect(state.doc.shapes[0].textAlign).toBe('left');
     expect(state.doc.connectors[0]).toEqual(connector);
+  });
+});
+
+/* ------------------------------------------------------------------------------------
+ * Collaboration: the reducer half of the sync loop (the engine's own half is covered in
+ * collab/sync.test.ts). Everything here guards one failure mode — a local live-preview
+ * session (`state.base`) outliving the doc it was snapshotted from. Since every diff sent
+ * to the room is taken from `state.doc`, a doc rebuilt from a stale snapshot is not a
+ * local display glitch: it goes out as a delete of the other peers' work.
+ * ---------------------------------------------------------------------------------- */
+
+/** Mouse-mode state — the flows below (click-to-create, drag, resize) are the mouse ones. */
+const mouseState = (doc: Doc): EditorState => initialState(doc, false);
+
+const ids = (doc: Doc): string[] => doc.shapes.map((s) => s.id).sort();
+
+/** The room's document, as a joiner receives it in the snapshot. */
+const roomDoc = (): Doc => ({ shapes: [rect('host1', 0, 0), rect('host2', GRID * 10, 0)], connectors: [] });
+
+/** The joiner's own document from before the join (their autosave). */
+const preJoinDoc = (): Doc => ({ shapes: [rect('mine', GRID * 30, GRID * 30)], connectors: [] });
+
+const join = (state: EditorState, doc: Doc): EditorState =>
+  reduce(state, { type: 'COLLAB_DOC', doc, msg: 'loaded diagram from room' });
+
+describe('COLLAB_DOC: adopting the room document', () => {
+  it('replaces the doc and wipes undo/redo, so no pre-join state is reachable by u', () => {
+    const room = roomDoc();
+    let state = mouseState(preJoinDoc());
+    state = reduce(state, { type: 'DBL_CLICK', p: { x: GRID, y: GRID } });
+    state = reduce(state, { type: 'INSERT_COMMIT', label: 'before joining' });
+    expect(state.undo.length).toBeGreaterThan(0);
+    state = join(state, room);
+    expect(state.doc).toBe(room);
+    expect(state.undo).toEqual([]);
+    expect(state.redo).toEqual([]);
+    expect(reduce(state, { type: 'UNDO' }).doc).toBe(room);
+  });
+
+  it('drops an insert session in flight, base included', () => {
+    let state = mouseState(preJoinDoc());
+    // Clicking out a shape opens a text-edit session that lasts as long as the typing does —
+    // by far the likeliest thing to be in flight while a joiner waits for the snapshot.
+    state = reduce(state, { type: 'DBL_CLICK', p: { x: GRID, y: GRID } });
+    expect(state.base).not.toBeNull();
+    expect(state.mode).toBe('insert');
+    state = join(state, roomDoc());
+    expect(state.base).toBeNull();
+    expect(state.mode).toBe('normal');
+    expect(state.editingId).toBeNull();
+    expect(state.editingIsNew).toBe(false);
+    expect(state.editingBox).toBeNull();
+    expect(state.selectedIds).toEqual([]);
+    expect(state.activeId).toBeNull();
+  });
+
+  it('committing that insert session afterwards keeps the room document', () => {
+    let state = mouseState(preJoinDoc());
+    state = reduce(state, { type: 'DBL_CLICK', p: { x: GRID, y: GRID } });
+    state = join(state, roomDoc());
+    // The overlay commits on Enter/Esc/blur — and its shape is gone from the room's doc, so
+    // commitInsert takes its cancel path. That must not restore the pre-join snapshot.
+    state = reduce(state, { type: 'INSERT_COMMIT', label: 'typed while joining' });
+    expect(ids(state.doc)).toEqual(['host1', 'host2']);
+    expect(state.undo).toEqual([]);
+  });
+
+  it('drops a drag in flight, so a late mouse move cannot rebuild the pre-join doc', () => {
+    let state = mouseState(preJoinDoc());
+    state = reduce(state, { type: 'DRAG_START', id: 'mine' });
+    state = reduce(state, { type: 'DRAG_MOVE', id: 'mine', to: { x: GRID * 32, y: GRID * 30 } });
+    state = join(state, roomDoc());
+    state = reduce(state, { type: 'DRAG_MOVE', id: 'mine', to: { x: GRID * 34, y: GRID * 30 } });
+    expect(ids(state.doc)).toEqual(['host1', 'host2']);
+    state = reduce(state, { type: 'DRAG_END' });
+    expect(ids(state.doc)).toEqual(['host1', 'host2']);
+    expect(state.undo).toEqual([]);
+  });
+
+  it('drops a resize in flight', () => {
+    let state = mouseState(preJoinDoc());
+    state = reduce(state, { type: 'DRAG_START', id: 'mine' });
+    const anchor = { x: GRID * 30, y: GRID * 30 };
+    state = reduce(state, { type: 'DRAG_RESIZE', w: GRID * 8, h: GRID * 8, anchor });
+    state = join(state, roomDoc());
+    expect(state.base).toBeNull();
+    state = reduce(state, { type: 'DRAG_RESIZE', w: GRID * 10, h: GRID * 10, anchor });
+    expect(ids(state.doc)).toEqual(['host1', 'host2']);
+  });
+
+  it('drops a sketch and a marquee in flight', () => {
+    let sketching = mouseState(preJoinDoc());
+    sketching = reduce(sketching, { type: 'SKETCH_START', p: { x: GRID, y: GRID } });
+    sketching = reduce(sketching, { type: 'SKETCH_POINT', p: { x: GRID * 3, y: GRID * 3 } });
+    expect(sketching.sketch).not.toBeNull();
+    expect(join(sketching, roomDoc()).sketch).toBeNull();
+
+    let marqueeing = mouseState(preJoinDoc());
+    marqueeing = reduce(marqueeing, { type: 'MARQUEE_START', p: { x: 0, y: 0 } });
+    marqueeing = reduce(marqueeing, { type: 'MARQUEE_MOVE', p: { x: GRID * 40, y: GRID * 40 } });
+    expect(marqueeing.marquee).not.toBeNull();
+    expect(join(marqueeing, roomDoc()).marquee).toBeNull();
+  });
+
+  it('keeps a command line or a search prompt open — neither one is bound to the doc', () => {
+    const room = roomDoc();
+    let cmd = reduce(mouseState(preJoinDoc()), { type: 'CMD_OPEN' });
+    cmd = reduce(cmd, { type: 'CMD_SET', text: 'w diagram' });
+    cmd = join(cmd, room);
+    expect(cmd.mode).toBe('command');
+    expect(cmd.cmd).toBe('w diagram');
+
+    let search = reduce(mouseState(preJoinDoc()), { type: 'SEARCH_OPEN' });
+    search = reduce(search, { type: 'SEARCH_SET', text: 'host' });
+    search = join(search, room);
+    expect(search.mode).toBe('search');
+    expect(search.search).toBe('host');
+  });
+
+  it('drops a hint jump and a context menu opened over the doc that just went away', () => {
+    const hinting = key(vimState(preJoinDoc()), 'f');
+    expect(hinting.hint).not.toBeNull();
+    expect(join(hinting, roomDoc()).hint).toBeNull();
+
+    const menued = reduce(mouseState(preJoinDoc()), {
+      type: 'CONTEXT_MENU_OPEN',
+      screen: { x: 1, y: 1 },
+      world: { x: GRID * 30, y: GRID * 30 },
+      id: 'mine',
+    });
+    expect(menued.contextMenu).not.toBeNull();
+    expect(join(menued, roomDoc()).contextMenu).toBeNull();
+  });
+});
+
+describe('COLLAB_OPS: a peer edit landing during a local session', () => {
+  const theirs = rect('theirs', GRID * 20, 0);
+  const localDoc = (): Doc => ({ shapes: [rect('mine', 0, 0), rect('other', GRID * 5, 0)], connectors: [] });
+  const remoteAdd = { shapes: [theirs], connectors: [], deletes: [] };
+
+  it('leaves base null when no session is open', () => {
+    const state = reduce(mouseState(localDoc()), { type: 'COLLAB_OPS', ops: remoteAdd });
+    expect(state.base).toBeNull();
+    expect(ids(state.doc)).toEqual(['mine', 'other', 'theirs']);
+  });
+
+  it('is not rolled back by the next mouse move of a drag', () => {
+    let state = mouseState(localDoc());
+    state = reduce(state, { type: 'DRAG_START', id: 'mine' });
+    state = reduce(state, { type: 'DRAG_MOVE', id: 'mine', to: { x: GRID * 2, y: 0 } });
+    state = reduce(state, { type: 'COLLAB_OPS', ops: remoteAdd });
+    expect(ids(state.doc)).toEqual(['mine', 'other', 'theirs']);
+    state = reduce(state, { type: 'DRAG_MOVE', id: 'mine', to: { x: GRID * 4, y: 0 } });
+    expect(ids(state.doc)).toEqual(['mine', 'other', 'theirs']);
+    expect(state.doc.shapes.find((s) => s.id === 'mine')!.x).toBe(GRID * 4);
+  });
+
+  it('a peer delete is not resurrected by the next mouse move of a drag', () => {
+    let state = mouseState(localDoc());
+    state = reduce(state, { type: 'DRAG_START', id: 'mine' });
+    state = reduce(state, { type: 'DRAG_MOVE', id: 'mine', to: { x: GRID * 2, y: 0 } });
+    state = reduce(state, { type: 'COLLAB_OPS', ops: { shapes: [], connectors: [], deletes: ['other'] } });
+    state = reduce(state, { type: 'DRAG_MOVE', id: 'mine', to: { x: GRID * 4, y: 0 } });
+    expect(ids(state.doc)).toEqual(['mine']);
+  });
+
+  it('survives the undo of the session it landed in', () => {
+    let state = mouseState(localDoc());
+    // Sidebar X/Y typing: one live-preview session, coalesced into a single undo step.
+    state = reduce(state, { type: 'SET_POSITION', id: 'mine', x: GRID * 2, y: 0 });
+    state = reduce(state, { type: 'COLLAB_OPS', ops: remoteAdd });
+    state = reduce(state, { type: 'SET_POSITION', id: 'mine', x: GRID * 4, y: 0 });
+    state = reduce(state, { type: 'EDIT_COMMIT' });
+    state = reduce(state, { type: 'UNDO' });
+    // My move is undone; their shape is not.
+    expect(ids(state.doc)).toEqual(['mine', 'other', 'theirs']);
+    expect(state.doc.shapes.find((s) => s.id === 'mine')!.x).toBe(0);
+  });
+
+  it('survives the undo of a local edit made before it arrived', () => {
+    let state = mouseState(localDoc());
+    state = reduce(state, { type: 'SET_POSITION', id: 'mine', x: GRID * 2, y: 0 });
+    state = reduce(state, { type: 'EDIT_COMMIT' }); // one undo step, taken before the peer's edit
+    state = reduce(state, { type: 'COLLAB_OPS', ops: remoteAdd });
+    state = reduce(state, { type: 'UNDO' });
+    expect(ids(state.doc)).toEqual(['mine', 'other', 'theirs']);
+    expect(state.doc.shapes.find((s) => s.id === 'mine')!.x).toBe(0);
+    // …and redoing puts my edit back without dropping theirs a second time.
+    state = reduce(state, { type: 'REDO' });
+    expect(ids(state.doc)).toEqual(['mine', 'other', 'theirs']);
+    expect(state.doc.shapes.find((s) => s.id === 'mine')!.x).toBe(GRID * 2);
+  });
+
+  it('a peer delete stays deleted across undo and redo', () => {
+    let state = mouseState(localDoc());
+    state = reduce(state, { type: 'SET_POSITION', id: 'mine', x: GRID * 2, y: 0 });
+    state = reduce(state, { type: 'EDIT_COMMIT' });
+    state = reduce(state, { type: 'COLLAB_OPS', ops: { shapes: [], connectors: [], deletes: ['other'] } });
+    expect(ids(reduce(state, { type: 'UNDO' }).doc)).toEqual(['mine']);
+    expect(ids(reduce(reduce(state, { type: 'UNDO' }), { type: 'REDO' }).doc)).toEqual(['mine']);
+  });
+
+  it('drops a context menu aimed at an item a peer deleted, and keeps one that survives', () => {
+    let state = mouseState(localDoc());
+    const openMenu = (id: string): EditorState =>
+      reduce(state, { type: 'CONTEXT_MENU_OPEN', screen: { x: 1, y: 1 }, world: { x: 0, y: 0 }, id });
+    const del = { shapes: [], connectors: [], deletes: ['other'] };
+    expect(reduce(openMenu('other'), { type: 'COLLAB_OPS', ops: del }).contextMenu).toBeNull();
+    expect(reduce(openMenu('mine'), { type: 'COLLAB_OPS', ops: del }).contextMenu).not.toBeNull();
+    // A menu opened on empty canvas (no id) is about the canvas, not an item: it stays.
+    state = reduce(state, { type: 'CONTEXT_MENU_OPEN', screen: { x: 1, y: 1 }, world: { x: 0, y: 0 } });
+    expect(reduce(state, { type: 'COLLAB_OPS', ops: del }).contextMenu).not.toBeNull();
+  });
+
+  it('drops hint badges for items a peer deleted', () => {
+    let state = key(vimState(localDoc()), 'f');
+    expect(state.hint!.entries.map((e) => e.id).sort()).toEqual(['mine', 'other']);
+    state = reduce(state, { type: 'COLLAB_OPS', ops: { shapes: [], connectors: [], deletes: ['other'] } });
+    expect(state.mode).toBe('hint');
+    expect(state.hint!.entries.map((e) => e.id)).toEqual(['mine']);
+  });
+
+  it('leaves hint mode when the peer deletes every hinted shape', () => {
+    let state = key(vimState(localDoc()), 'f');
+    state = reduce(state, { type: 'COLLAB_OPS', ops: { shapes: [], connectors: [], deletes: ['mine', 'other'] } });
+    expect(state.hint).toBeNull();
+    expect(state.mode).toBe('normal');
+  });
+
+  it('leaves an untouched hint alone, identity included', () => {
+    const state = key(vimState(localDoc()), 'f');
+    const next = reduce(state, { type: 'COLLAB_OPS', ops: remoteAdd });
+    expect(next.hint).toBe(state.hint);
+    expect(next.mode).toBe('hint');
+  });
+
+  it('does not turn an untouched session into an empty undo step', () => {
+    let state = mouseState(localDoc());
+    state = reduce(state, { type: 'DRAG_START', id: 'mine' });
+    state = reduce(state, { type: 'COLLAB_OPS', ops: remoteAdd });
+    state = reduce(state, { type: 'DRAG_END' });
+    expect(state.undo).toEqual([]);
+  });
+
+  it('still leaves one undo step when the session did change something', () => {
+    let state = mouseState(localDoc());
+    state = reduce(state, { type: 'DRAG_START', id: 'mine' });
+    state = reduce(state, { type: 'COLLAB_OPS', ops: remoteAdd });
+    state = reduce(state, { type: 'DRAG_MOVE', id: 'mine', to: { x: GRID * 4, y: 0 } });
+    state = reduce(state, { type: 'DRAG_END' });
+    expect(state.undo).toHaveLength(1);
+  });
+
+  it('pushes no undo step of its own', () => {
+    const state = reduce(mouseState(localDoc()), { type: 'COLLAB_OPS', ops: remoteAdd });
+    expect(state.undo).toEqual([]);
+  });
+});
+
+/* The end-to-end shape of the bug: the damage isn't that the local canvas looks wrong for a
+ * moment, it's that the next diff turns the wrong canvas into ops that delete the room's
+ * document on every peer. These drive the reducer and a real SyncEngine together and assert
+ * on what would actually go out on the wire. */
+describe('collab: what a joiner broadcasts right after joining', () => {
+  const snapshotOf = (doc: Doc, peer: string, clock: number) => ({
+    doc,
+    clock,
+    versions: Object.fromEntries(doc.shapes.map((s) => [s.id, { clock, peer }])),
+  });
+
+  it('a text-edit session in flight when the snapshot lands broadcasts nothing', () => {
+    const engine = new SyncEngine('joiner', preJoinDoc());
+    let state = mouseState(preJoinDoc());
+    // Waiting for the snapshot, the joiner clicks out a shape and starts typing…
+    state = reduce(state, { type: 'DBL_CLICK', p: { x: GRID, y: GRID } });
+    // …the room's document lands mid-typing…
+    state = join(state, engine.loadSnapshot(snapshotOf(roomDoc(), 'host', 7)));
+    // …and the overlay commits on the next Enter/Esc/blur.
+    state = reduce(state, { type: 'INSERT_COMMIT', label: 'hello' });
+    expect(ids(state.doc)).toEqual(['host1', 'host2']);
+    expect(engine.diffLocal(state.doc)).toBeNull();
+  });
+
+  it('a drag in flight when the snapshot lands broadcasts nothing', () => {
+    const engine = new SyncEngine('joiner', preJoinDoc());
+    let state = mouseState(preJoinDoc());
+    state = reduce(state, { type: 'DRAG_START', id: 'mine' });
+    state = reduce(state, { type: 'DRAG_MOVE', id: 'mine', to: { x: GRID * 32, y: GRID * 30 } });
+    state = join(state, engine.loadSnapshot(snapshotOf(roomDoc(), 'host', 7)));
+    state = reduce(state, { type: 'DRAG_MOVE', id: 'mine', to: { x: GRID * 34, y: GRID * 30 } });
+    state = reduce(state, { type: 'DRAG_END' });
+    expect(engine.diffLocal(state.doc)).toBeNull();
+  });
+
+  it('the first edit after joining goes out as an edit, never as a delete of the room', () => {
+    const room = roomDoc();
+    const engine = new SyncEngine('joiner', preJoinDoc());
+    let state = mouseState(preJoinDoc());
+    state = reduce(state, { type: 'DBL_CLICK', p: { x: GRID, y: GRID } });
+    state = join(state, engine.loadSnapshot(snapshotOf(room, 'host', 7)));
+    state = reduce(state, { type: 'INSERT_COMMIT', label: 'typed while joining' });
+    // Now a real edit, made on the room's document.
+    state = reduce(state, { type: 'DBL_CLICK', p: { x: GRID * 4, y: GRID * 4 } });
+    const added = state.editingId!;
+    state = reduce(state, { type: 'INSERT_COMMIT', label: 'added by the joiner' });
+    const ops = engine.diffLocal(state.doc)!;
+    expect(ops.deletes).toEqual([]);
+    expect(ops.shapes.map((s) => s.id)).toEqual([added]);
+    // And the host, applying that batch, keeps its own document.
+    const host = new SyncEngine('host', room);
+    const applied = host.filterRemote(JSON.parse(JSON.stringify(ops)) as SyncOps)!;
+    expect(ids(applyOps(room, applied))).toEqual([added, 'host1', 'host2'].sort());
+  });
+
+  it('an undo taken after a peer edit does not broadcast a delete of it', () => {
+    const start: Doc = { shapes: [rect('mine', 0, 0)], connectors: [] };
+    const engine = new SyncEngine('me', start);
+    let state = mouseState(start);
+    // A local edit, committed to the undo stack before the peer's edit arrives.
+    state = reduce(state, { type: 'SET_POSITION', id: 'mine', x: GRID * 2, y: 0 });
+    state = reduce(state, { type: 'EDIT_COMMIT' });
+    engine.diffLocal(state.doc);
+    const incoming: SyncOps = {
+      clock: 5,
+      peer: 'peer',
+      shapes: [rect('theirs', GRID * 20, 0)],
+      connectors: [],
+      deletes: [],
+    };
+    state = reduce(state, { type: 'COLLAB_OPS', ops: engine.filterRemote(incoming)! });
+    state = reduce(state, { type: 'UNDO' });
+    const ops = engine.diffLocal(state.doc)!;
+    expect(ops.deletes).toEqual([]);
+    expect(ops.shapes.map((s) => s.id)).toEqual(['mine']);
+  });
+
+  it('a peer edit received mid-drag is not broadcast back as a delete', () => {
+    const start: Doc = { shapes: [rect('mine', 0, 0)], connectors: [] };
+    const engine = new SyncEngine('me', start);
+    let state = mouseState(start);
+    state = reduce(state, { type: 'DRAG_START', id: 'mine' });
+    state = reduce(state, { type: 'DRAG_MOVE', id: 'mine', to: { x: GRID * 2, y: 0 } });
+    const incoming: SyncOps = {
+      clock: 1,
+      peer: 'peer',
+      shapes: [rect('theirs', GRID * 20, 0)],
+      connectors: [],
+      deletes: [],
+    };
+    state = reduce(state, { type: 'COLLAB_OPS', ops: engine.filterRemote(incoming)! });
+    state = reduce(state, { type: 'DRAG_MOVE', id: 'mine', to: { x: GRID * 4, y: 0 } });
+    state = reduce(state, { type: 'DRAG_END' });
+    const ops = engine.diffLocal(state.doc)!;
+    expect(ops.deletes).toEqual([]);
+    expect(ops.shapes.map((s) => s.id)).toEqual(['mine']);
   });
 });

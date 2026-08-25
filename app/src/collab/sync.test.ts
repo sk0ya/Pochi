@@ -46,6 +46,32 @@ describe('applyOps', () => {
     expect(next.shapes.find((s) => s.id === 'b')?.x).toBe(100);
   });
 
+  it('replaces in place and appends what the doc does not have yet, in batch order', () => {
+    const doc = docWith(shape('a'), shape('b'));
+    const next = applyOps(doc, { shapes: [shape('c'), shape('b', 7), shape('d')], connectors: [], deletes: [] });
+    expect(next.shapes.map((s) => s.id)).toEqual(['a', 'b', 'c', 'd']);
+    expect(next.shapes[1].x).toBe(7);
+    // Untouched items keep their identity, so the reducer's own diffing stays cheap.
+    expect(next.shapes[0]).toBe(doc.shapes[0]);
+  });
+
+  // The reducer replays every remote batch over each undo snapshot (rebaseHistory), so a
+  // batch with nothing for a given doc has to cost nothing and change nothing about it.
+  it('returns the doc itself when the batch has nothing for it', () => {
+    const doc = docWith(shape('a'));
+    expect(applyOps(doc, { shapes: [], connectors: [], deletes: [] })).toBe(doc);
+    expect(applyOps(doc, { shapes: [], connectors: [], deletes: ['gone', 'also-gone'] })).toBe(doc);
+  });
+
+  it('keeps the arrays it does not touch', () => {
+    const doc: Doc = {
+      shapes: [shape('a')],
+      connectors: [{ id: 'k', from: { x: 0, y: 0 }, to: { x: 1, y: 1 }, label: '' }],
+    };
+    const next = applyOps(doc, { shapes: [shape('b')], connectors: [], deletes: [] });
+    expect(next.connectors).toBe(doc.connectors);
+  });
+
   it('deleting a shape id also drops connectors listed for deletion only', () => {
     const doc: Doc = {
       shapes: [shape('a'), shape('b')],
