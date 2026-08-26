@@ -18,6 +18,16 @@ const CURSOR_MS = 60;
  */
 const SNAPSHOT_HOLD_MS = 5000;
 
+/** Longest document name accepted from a peer. The name arrives from another browser and
+ * is written into the receiver's library, so it gets a bound like any other foreign input. */
+const MAX_NAME_LEN = 100;
+
+/** What actually travels on the `snapshot` action: the engine's state plus the sender's
+ * document name. Kept out of CollabSnapshot because the SyncEngine has no notion of a name —
+ * it's the receiver's *initial* name for the document it files the room under, nothing the
+ * merge logic ever looks at. */
+type SnapshotMessage = CollabSnapshot & { name?: string };
+
 /** trystero's action generics want an index-signature'd payload; our interfaces are
  * plain, so actions are typed through this narrow view instead of casts at call sites. */
 interface Action<T> {
@@ -28,8 +38,13 @@ interface Action<T> {
 export interface CollabHandlers {
   /** Remote edits that won arbitration; dispatch to the reducer to merge into the current doc. */
   applyOps(ops: AppliedOps): void;
-  /** The room's snapshot on join; replaces the local doc (undo can recover the old one). */
-  applySnapshot(doc: Doc): void;
+  /** The room's snapshot on join; replaces the local doc (undo can recover the old one).
+   * `name` is what the peer that answered calls the document, when it has one — used only
+   * as the initial name on this side; a later rename here is never sent back. */
+  applySnapshot(doc: Doc, name?: string): void;
+  /** The open document's name, to send with the snapshot a joiner receives. Pulled at send
+   * time rather than mirrored into the session, so it can't go stale. */
+  docName(): string | null;
   onPeersChange(peerIds: string[]): void;
   /** A peer's cursor moved (world coords); null = the peer left. */
   onCursor(peerId: string, p: Pt | null): void;
@@ -49,7 +64,7 @@ export class CollabSession {
   private readonly engine: SyncEngine;
   private readonly room: ReturnType<typeof joinRoom>;
   private readonly ops: Action<SyncOps>;
-  private readonly snap: Action<CollabSnapshot>;
+  private readonly snap: Action<SnapshotMessage>;
   private readonly cursor: Action<Pt>;
   private latestDoc: Doc;
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
@@ -91,7 +106,7 @@ export class CollabSession {
       },
     });
     this.ops = this.room.makeAction('ops') as unknown as Action<SyncOps>;
-    this.snap = this.room.makeAction('snapshot') as unknown as Action<CollabSnapshot>;
+    this.snap = this.room.makeAction('snapshot') as unknown as Action<SnapshotMessage>;
     this.cursor = this.room.makeAction('cursor') as unknown as Action<Pt>;
 
     this.ops.onMessage = (data) => {
@@ -107,7 +122,8 @@ export class CollabSession {
       const doc = this.engine.loadSnapshot(data);
       this.latestDoc = doc;
       this.holding = false;
-      this.handlers.applySnapshot(doc);
+      const name = typeof data.name === 'string' ? data.name.trim().slice(0, MAX_NAME_LEN) : '';
+      this.handlers.applySnapshot(doc, name || undefined);
     };
     this.cursor.onMessage = (data, { peerId }) => {
       if (!this.left) this.handlers.onCursor(peerId, data);
@@ -119,7 +135,12 @@ export class CollabSession {
       // exchange nothing and just merge via ops, instead of swapping docs.)
       if (!this.holding) {
         this.flush();
-        void this.snap.send(this.engine.snapshot(), { target: peerId });
+        const message: SnapshotMessage = this.engine.snapshot();
+        // Left off rather than sent as undefined: the payload is encoded on the wire, and
+        // an absent field is the one shape every version of it agrees on.
+        const name = this.handlers.docName();
+        if (name) message.name = name.slice(0, MAX_NAME_LEN);
+        void this.snap.send(message, { target: peerId });
       }
       this.emitPeers();
     };

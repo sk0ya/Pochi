@@ -384,6 +384,9 @@ export default function App() {
   /* Latches the "storage is full" warning so a failing autosave says so once rather than
    * every 300ms for as long as the user keeps drawing. */
   const quotaWarnedRef = useRef(false);
+  /* The document a URL join filed the room under, and the placeholder name it was given,
+   * until the room's snapshot arrives with a name of its own (see adoptRoomName). */
+  const collabDocRef = useRef<{ id: string; placeholder: string } | null>(null);
 
   /** Writes a document into its library slot, warning once if storage is full.
    *
@@ -481,6 +484,25 @@ export default function App() {
     const entry = index.docs.find((e) => e.id === activeDocIdRef.current);
     if (entry) dispatch({ type: 'SET_FILENAME', fileName: entry.name });
   }, []);
+
+  /** Names the document a URL join filed the room under after what the room calls it, once
+   * the snapshot brings that along. The *initial* name only: rename it afterwards and it
+   * stays yours - the room is never told, and a second snapshot never arrives.
+   *
+   * Left alone if the user got there first and renamed it during the seconds the snapshot
+   * took, or if the room had no name to offer (a desktop peer with an unsaved file). */
+  const adoptRoomName = useCallback(
+    (name?: string) => {
+      const filed = collabDocRef.current;
+      collabDocRef.current = null; // one shot, whatever happens below
+      if (!filed || !name) return;
+      if (library.findEntry(filed.id)?.name !== filed.placeholder) return;
+      const next = library.adoptName(filed.id, name);
+      setDocIndex(next);
+      syncActiveName(next);
+    },
+    [syncActiveName],
+  );
 
   /** False if the name is already taken - the panel says so rather than listing two rows
    * the user can't tell apart. */
@@ -613,7 +635,11 @@ export default function App() {
       // of its own. Inside the joiningRef latch so a StrictMode double-invoke (or a second
       // hashchange) can't mint two of them. Starting a room from your own diagram
       // (viaUrl=false) shares what is already open and must not move anywhere.
-      if (viaUrl && useDocLibrary) addDoc('共同編集');
+      if (viaUrl && useDocLibrary) {
+        const entry = addDoc('共同編集');
+        // The room's own name replaces this placeholder when the snapshot lands.
+        collabDocRef.current = { id: entry.id, placeholder: entry.name };
+      }
       // TURN credentials come from a Worker; fetch before joining so peers behind a VPN
       // can relay. Best-effort (STUN-only fallback) — this never blocks joining a room.
       const iceServers = await fetchIceServers();
@@ -625,7 +651,17 @@ export default function App() {
         viaUrl,
         {
           applyOps: (ops) => dispatch({ type: 'COLLAB_OPS', ops }),
-          applySnapshot: (doc) => dispatch({ type: 'COLLAB_DOC', doc, msg: 'loaded diagram from room' }),
+          applySnapshot: (doc, name) => {
+            dispatch({ type: 'COLLAB_DOC', doc, msg: 'loaded diagram from room' });
+            adoptRoomName(name);
+          },
+          // Basename, not state.fileName as-is: on the desktop that field is a full path,
+          // and a room is other people's browsers - they get the diagram's name, not a
+          // local directory layout. On the web the two are already the same string.
+          docName: () => {
+            const f = stateRef.current.fileName;
+            return f ? basename(f) : null;
+          },
           onPeersChange: (peers) => setCollabPeers(peers),
           onCursor: (peerId, p) =>
             setPeerCursors((prev) => {
@@ -653,12 +689,14 @@ export default function App() {
     } finally {
       joiningRef.current = false;
     }
-  }, [addDoc]);
+  }, [addDoc, adoptRoomName]);
 
   const leaveCollab = useCallback(() => {
     if (!collabRef.current) return;
     collabRef.current.leave();
     collabRef.current = null;
+    // Left before the snapshot ever arrived: the placeholder name is the document's name now.
+    collabDocRef.current = null;
     setCollabRoom(null);
     setCollabPeers([]);
     setPeerCursors({});

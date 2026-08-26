@@ -270,6 +270,24 @@ export function renameDoc(id: string, name: string): LibraryIndex | null {
   return next;
 }
 
+/** Renames a document to `name`, or as close as its folder allows (" 2", " 3", …). Unlike
+ * `renameDoc` this never fails: it's for a name that arrived from elsewhere — the title a
+ * collab room's other participants use — where there is nobody to tell that it was taken. */
+export function adoptName(id: string, name: string): LibraryIndex {
+  const index = ensureLibrary();
+  const entry = index.docs.find((e) => e.id === id);
+  const trimmed = name.trim();
+  if (!entry || !trimmed) return index;
+  const next: LibraryIndex = {
+    ...index,
+    docs: index.docs.map((e) =>
+      e.id === id ? { ...e, name: uniqueName(index.docs, e.folder, trimmed, id) } : e,
+    ),
+  };
+  writeIndex(next);
+  return next;
+}
+
 /** Moves a document into `folder` (null = the top level), creating the folder if the name
  * is new. The list order is untouched: the panel groups on render, so a move never shuffles
  * anything else around. */

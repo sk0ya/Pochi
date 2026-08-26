@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
+  adoptName,
   createDoc,
   createFolder,
   deleteDoc,
@@ -237,6 +238,36 @@ describe('renameDoc', () => {
   it('rejects a blank name', () => {
     const entry = createDoc('図');
     expect(renameDoc(entry.id, '  ')).toBeNull();
+  });
+});
+
+describe('adoptName', () => {
+  it('takes the name it is given', () => {
+    const entry = createDoc('共同編集');
+    adoptName(entry.id, '認証フロー');
+    expect(findEntry(entry.id)?.name).toBe('認証フロー');
+  });
+
+  it('settles for a variant instead of failing when the name is taken', () => {
+    // Unlike renameDoc: the name came from a collab room, so there is nobody to tell.
+    createDoc('認証フロー');
+    const entry = createDoc('共同編集');
+    adoptName(entry.id, '認証フロー');
+    expect(findEntry(entry.id)?.name).toBe('認証フロー 2');
+  });
+
+  it('only has to be unique within its own folder', () => {
+    createDoc('認証フロー', undefined, '設計');
+    const entry = createDoc('共同編集');
+    adoptName(entry.id, '認証フロー');
+    expect(findEntry(entry.id)?.name).toBe('認証フロー');
+  });
+
+  it('ignores a blank name and an unknown document', () => {
+    const entry = createDoc('共同編集');
+    adoptName(entry.id, '   ');
+    adoptName('vanished', '認証フロー');
+    expect(findEntry(entry.id)?.name).toBe('共同編集');
   });
 });
 
