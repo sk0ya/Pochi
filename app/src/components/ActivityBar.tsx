@@ -5,16 +5,20 @@ export type PanelId = 'files' | 'templates' | 'icons' | 'properties';
 /** Labelled navigation rail. Each item toggles its panel — clicking the already-active
  * one closes it, clicking another switches to it (see App.tsx's `activePanel`).
  *
- * The Files panel (📁) manages real folders on disk, so App passes `showFiles` only when the
- * native host implements those ops — see `canManageFiles` there. */
+ * The first panel (📁) holds whichever document manager this build has: real folders on
+ * disk in the desktop shell, the localStorage library on the web. It's hidden when the host
+ * owns the document and there is nothing to manage — see `canManageFiles` / `useDocLibrary`
+ * in App. `filesLabel` names it accordingly, since "ファイル" would be a lie on the web. */
 export function ActivityBar({
   active,
   onSelect,
   showFiles,
+  filesLabel,
 }: {
   active: PanelId | null;
   onSelect: (panel: PanelId) => void;
   showFiles: boolean;
+  filesLabel: string;
 }) {
   return (
     <div className="activity-bar">
@@ -22,10 +26,10 @@ export function ActivityBar({
         <button
           className={`activity-icon${active === 'files' ? ' active' : ''}`}
           onClick={() => onSelect('files')}
-          title="ファイル管理"
+          title={filesLabel}
         >
           <PochiIcon name="files" />
-          <span className="activity-label">ファイル</span>
+          <span className="activity-label">{filesLabel}</span>
         </button>
       )}
       <button

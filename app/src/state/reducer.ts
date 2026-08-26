@@ -301,7 +301,11 @@ export type Action =
   | { type: 'UNDO' }
   | { type: 'REDO' }
   | { type: 'NEW' }
-  | { type: 'LOAD'; doc: Doc; fileName: string | null }
+  /** `resetHistory` drops the undo/redo stacks along with the document. Loading normally
+   * keeps them, so New/Open stay recoverable with `u`; the web document library sets it
+   * when switching documents, where the old document is still safely in the library and
+   * an undo would instead paste its contents into the one just opened. */
+  | { type: 'LOAD'; doc: Doc; fileName: string | null; resetHistory?: boolean }
   | { type: 'COLLAB_OPS'; ops: AppliedOps }
   | { type: 'COLLAB_DOC'; doc: Doc; msg: string }
   | { type: 'MSG'; msg: string }
@@ -346,7 +350,10 @@ export function isDirty(state: EditorState): boolean {
   return state.doc !== state.savedDoc;
 }
 
-export function initialState(doc: Doc | null, vim: boolean): EditorState {
+/** `fileName` seeds the name shown in the status bar. The web document library passes the
+ * open document's name here so the first render already shows it, rather than flashing
+ * "[No Name]" until something dispatches. */
+export function initialState(doc: Doc | null, vim: boolean, fileName: string | null = null): EditorState {
   const initialDoc = doc ?? emptyDoc();
   return {
     doc: initialDoc,
@@ -384,7 +391,7 @@ export function initialState(doc: Doc | null, vim: boolean): EditorState {
     vim,
     showHelp: false,
     view: { x: 0, y: 0, scale: 1 },
-    fileName: null,
+    fileName,
     contextMenu: null,
   };
 }
@@ -2185,6 +2192,7 @@ function reduceCore(state: EditorState, action: Action): EditorState {
         savedDoc: action.doc,
         selectedIds: [],
         fileName: action.fileName,
+        ...(action.resetHistory ? { undo: [], redo: [] } : null),
         msg: action.fileName ? `opened ${action.fileName}` : 'opened',
       });
 

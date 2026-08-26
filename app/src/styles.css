@@ -873,6 +873,83 @@ img.icon-preview {
   background: var(--active-bg);
 }
 
+/* Folder groups in the web document switcher (DocsSidebar). One level deep, so a group is
+   a header row plus indented document rows - no tree lines, no nesting to follow. */
+.docs-folder {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 6px;
+  border-radius: 5px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.docs-folder:hover {
+  background: var(--hover);
+}
+
+.docs-folder:hover .files-actions {
+  opacity: 1;
+}
+
+.docs-caret {
+  flex: none;
+  width: 10px;
+  font-size: 9px;
+  color: var(--muted);
+}
+
+.docs-count {
+  flex: none;
+  font-size: 10px;
+  color: var(--muted);
+}
+
+/* Documents inside a folder line up under its name, past the caret. */
+.docs-nested {
+  padding-left: 20px;
+}
+
+/* Pinned above the list: creating a diagram or a folder is what the panel is opened for,
+   so it sits where the eye lands rather than below however many rows the list has. */
+.docs-add {
+  display: flex;
+  gap: 6px;
+  flex: none;
+  padding: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.docs-add .files-new {
+  flex: 1;
+  margin: 0;
+}
+
+/* Storage readout at the foot of the web document switcher (DocsSidebar). Every document
+   in the library shares one ~5MB origin quota, so the bar is the only warning before an
+   autosave starts failing. */
+.docs-usage {
+  flex: none;
+  padding: 8px 10px;
+  border-top: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.docs-usage-bar {
+  height: 3px;
+  margin-bottom: 4px;
+  border-radius: 2px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.docs-usage-fill {
+  height: 100%;
+  background: var(--accent);
+}
+
 /* canvas */
 .canvas-wrap {
   position: relative;

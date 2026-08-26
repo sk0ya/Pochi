@@ -23,6 +23,7 @@ import { FilesSidebar } from './components/FilesSidebar';
 import { CollabDialog } from './components/CollabDialog';
 import type { CollabPrompt } from './components/CollabDialog';
 import { ContextMenu } from './components/ContextMenu';
+import { DocsSidebar } from './components/DocsSidebar';
 import { HelpOverlay } from './components/HelpOverlay';
 import { IconSidebar } from './components/IconSidebar';
 import { PropertiesSidebar } from './components/PropertiesSidebar';
@@ -32,12 +33,14 @@ import { TemplateSidebar } from './components/TemplateSidebar';
 import { TextEditOverlay } from './components/TextEditOverlay';
 import { Toolbar } from './components/Toolbar';
 import { docToExcalidraw, excalidrawToDoc } from './excalidraw';
+import * as library from './library';
+import type { LibraryEntry, LibraryIndex } from './library';
 import { subsetDoc } from './model/doc';
 import { encodeImageForStorage, heavyImageShapes, shouldReencodeImage } from './model/image';
 import { exportBackground, exportSvg, exportViewport } from './model/svg';
 import type { ExportTheme } from './model/svg';
 import type { Doc, Pt } from './model/types';
-import { GRID } from './model/types';
+import { emptyDoc, GRID } from './model/types';
 import { copySvgAsPng } from './pngClipboard';
 import { decodeShareDoc, encodeShareDoc, fromCompactDoc, SHARE_URL_WARN_CHARS, toCompactDoc } from './share';
 import type { CompactDoc } from './share';
@@ -92,6 +95,14 @@ const canManageFiles = hasOp('pickFolder') && hasOp('listFiles');
  * host, every edit is reported back, Save delegates, and the localStorage autosave is off
  * (it would otherwise mix unrelated host files into one shared slot). */
 const hostOwnsDoc = hasOp('hostDoc');
+
+/** Whether this build keeps its documents in the browser instead of on disk — i.e. the web
+ * build, and any host that answers the handshake but implements neither the folder ops nor
+ * a host-owned document. Those are exactly the cases with nowhere else to put a second
+ * diagram, so they get the localStorage document library (see library.ts): several diagrams
+ * side by side, switched from the same panel slot the desktop shell fills with real files.
+ * The desktop shell keeps managing real files; a host that owns the document manages none. */
+const useDocLibrary = !hostOwnsDoc && !canManageFiles;
 
 /** The on-disk envelope: what Save writes and what the host is handed back.
  *
@@ -210,21 +221,35 @@ function formatKb(chars: number): string {
 
 function init(): EditorState {
   let doc: Doc | null = null;
+  let fileName: string | null = null;
   let vim = false;
   try {
-    // A `#d=` share link takes priority over the localStorage autosave, but decoding it is
+    // A `#d=` share link takes priority over what's stored locally, but decoding it is
     // async (CompressionStream), so it can't be resolved here in the synchronous reducer
     // init - the startup effect below loads it and dispatches LOAD once decoded. Skip the
-    // autosave read in that case so it can't win a race by rendering first; if the share
-    // payload turns out corrupt, that same effect falls back to loading the autosave itself.
+    // stored read in that case so it can't win a race by rendering first; if the share
+    // payload turns out corrupt, that same effect falls back to the stored document itself.
     // Nor when the host owns the document: the startup effect below fetches it, and the
-    // autosave slot holds some *other* file's leftovers (see hostOwnsDoc above).
-    if (!location.hash.startsWith(SHARE_HASH_PREFIX) && !hostOwnsDoc) doc = readAutosave();
+    // local slots hold some *other* file's leftovers (see hostOwnsDoc above).
+    const hashWins = location.hash.startsWith(SHARE_HASH_PREFIX);
+    if (useDocLibrary) {
+      // Runs even when the hash wins: the library has to exist - and the pre-library
+      // autosave has to be migrated into it - before the share-link effect can add the
+      // shared diagram to it as a document of its own.
+      const entries = library.ensureLibrary();
+      const id = library.readActiveId();
+      if (!hashWins) {
+        doc = library.readDoc(id);
+        fileName = entries.docs.find((e) => e.id === id)?.name ?? null;
+      }
+    } else if (!hashWins && !hostOwnsDoc) {
+      doc = readAutosave();
+    }
     vim = localStorage.getItem(VIM_KEY) === 'on';
   } catch {
     /* first run */
   }
-  return initialState(doc, vim);
+  return initialState(doc, vim, fileName);
 }
 
 /** Optional export-theme argument of :svg / :png / :export — absent (undefined) means
@@ -341,6 +366,220 @@ export default function App() {
     }
   }, []);
 
+  /* ---- web document library (see library.ts) ---- */
+
+  /* The diagrams this browser holds and which one is open. Empty on builds that manage real
+   * files instead (see useDocLibrary). localStorage stays the source of truth; this state is
+   * a mirror so the panel re-renders, and is re-read from it after every mutation. */
+  const [docIndex, setDocIndex] = useState<LibraryIndex>(() =>
+    useDocLibrary ? library.readIndex() : { folders: [], docs: [] },
+  );
+  const [activeDocId, setActiveDocId] = useState<string | null>(() =>
+    useDocLibrary ? library.readActiveId() : null,
+  );
+  const activeDocIdRef = useRef(activeDocId);
+  activeDocIdRef.current = activeDocId;
+  /* Bytes the library occupies, shown in the panel. Measured lazily - see the effect below. */
+  const [usedBytes, setUsedBytes] = useState(0);
+  /* Latches the "storage is full" warning so a failing autosave says so once rather than
+   * every 300ms for as long as the user keeps drawing. */
+  const quotaWarnedRef = useRef(false);
+
+  /** Writes a document into its library slot, warning once if storage is full.
+   *
+   * A full quota used to be invisible: one document, one slot, and the failure was
+   * swallowed. With several documents sharing the ~5MB origin budget it is reachable, and
+   * the user has to be told which way out they have - the canvas still holds the work until
+   * the tab closes. Latched so the debounced autosave says it once rather than every 300ms
+   * for as long as the user keeps drawing. */
+  const persistDoc = useCallback((id: string, doc: Doc): boolean => {
+    if (library.writeDoc(id, doc)) {
+      quotaWarnedRef.current = false;
+      return true;
+    }
+    if (!quotaWarnedRef.current) {
+      quotaWarnedRef.current = true;
+      dispatch({
+        type: 'MSG',
+        msg: 'この図面を保存できません — ブラウザの保存容量が上限です。不要な図面を削除するか、:w で書き出してください',
+      });
+    }
+    return false;
+  }, []);
+
+  /** Writes the open document into its library slot right now. The autosave below is
+   * debounced, and everything that leaves the current document (switching, New, Open, a
+   * share link) cancels that pending write - so each of them flushes first, or the last
+   * 300ms of edits would go down with the document being left.
+   *
+   * Does nothing while a `#d=` share link is still decoding: until it resolves the canvas
+   * is the empty startup document, not the open document's content (init() skipped reading
+   * it for the hash's sake), and writing that back would erase the real one. */
+  const flushActiveDoc = useCallback(() => {
+    const id = activeDocIdRef.current;
+    if (useDocLibrary && id && !hashPendingRef.current) persistDoc(id, stateRef.current.doc);
+  }, [persistDoc]);
+
+  /** Makes `entry` the open document and puts `doc` on the canvas. */
+  const adoptDoc = useCallback((entry: LibraryEntry, doc: Doc) => {
+    library.setActiveId(entry.id);
+    setActiveDocId(entry.id);
+    // Also assigned on render; set here so a flush later in the same handler targets the
+    // document we just opened rather than the one we left.
+    activeDocIdRef.current = entry.id;
+    setDocIndex(library.readIndex());
+    // resetHistory: the document being left is still safe in the library, so `u` should undo
+    // within the newly-opened one instead of pulling the old one's contents into it.
+    dispatch({ type: 'LOAD', doc, fileName: entry.name, resetHistory: true });
+  }, []);
+
+  /** A live room broadcasts the open document, so swapping documents rewrites what every
+   * participant sees. That used to take a deliberate New/Open; the switcher makes it one
+   * click, which is worth a question first. */
+  const confirmCollabSwap = useCallback(() => {
+    return (
+      !collabRef.current ||
+      window.confirm('共同編集中です。別の図面を開くと参加者全員の画面も切り替わります。続けますか?')
+    );
+  }, []);
+
+  /** Opens another document from the library. */
+  const switchDoc = useCallback(
+    (id: string) => {
+      if (id === activeDocIdRef.current) return;
+      if (!confirmCollabSwap()) return;
+      const entry = library.findEntry(id);
+      if (!entry) {
+        setDocIndex(library.readIndex()); // deleted in another tab - just resync the list
+        return;
+      }
+      flushActiveDoc();
+      adoptDoc(entry, library.readDoc(id) ?? emptyDoc());
+    },
+    [flushActiveDoc, adoptDoc, confirmCollabSwap],
+  );
+
+  /** Adds a document to the library and opens it: New, Open (an imported file becomes its
+   * own document rather than overwriting the open one), and the share-link importer.
+   * `folder` defaults to the one being worked in, so New from inside a folder stays there
+   * rather than dropping the document at the top level. */
+  const addDoc = useCallback(
+    (name?: string, doc?: Doc, folder?: string | null) => {
+      flushActiveDoc();
+      const inherited =
+        folder === undefined ? (library.findEntry(activeDocIdRef.current)?.folder ?? null) : folder;
+      const entry = library.createDoc(name, doc, inherited);
+      adoptDoc(entry, doc ?? emptyDoc());
+      return entry;
+    },
+    [flushActiveDoc, adoptDoc],
+  );
+
+  /** Mirrors the open document's library name into the status bar (it's also what `:w`
+   * names the download), for the operations that can change it. */
+  const syncActiveName = useCallback((index: LibraryIndex) => {
+    const entry = index.docs.find((e) => e.id === activeDocIdRef.current);
+    if (entry) dispatch({ type: 'SET_FILENAME', fileName: entry.name });
+  }, []);
+
+  /** False if the name is already taken - the panel says so rather than listing two rows
+   * the user can't tell apart. */
+  const renameLibraryDoc = useCallback(
+    (id: string, name: string): boolean => {
+      const next = library.renameDoc(id, name);
+      if (!next) return false;
+      setDocIndex(next);
+      syncActiveName(next);
+      return true;
+    },
+    [syncActiveName],
+  );
+
+  /** Moves a document into a folder (null = the top level); an unknown name creates it.
+   * Can rename the document, if the folder it lands in already has that name. */
+  const moveLibraryDoc = useCallback(
+    (id: string, folder: string | null) => {
+      const next = library.moveDoc(id, folder);
+      setDocIndex(next);
+      syncActiveName(next);
+    },
+    [syncActiveName],
+  );
+
+  const createLibraryFolder = useCallback((name: string): boolean => {
+    const next = library.createFolder(name);
+    if (!next) return false;
+    setDocIndex(next);
+    return true;
+  }, []);
+
+  const renameLibraryFolder = useCallback((from: string, to: string): boolean => {
+    const next = library.renameFolder(from, to);
+    if (!next) return false;
+    setDocIndex(next);
+    return true;
+  }, []);
+
+  /** Removes the folder only - its documents move back to the top level (see deleteFolder). */
+  const deleteLibraryFolder = useCallback(
+    (name: string) => {
+      const next = library.deleteFolder(name);
+      setDocIndex(next);
+      syncActiveName(next);
+    },
+    [syncActiveName],
+  );
+
+  const duplicateLibraryDoc = useCallback(
+    (id: string) => {
+      // Copying the open document must copy what's on the canvas, not its last autosave.
+      if (id === activeDocIdRef.current) flushActiveDoc();
+      if (!library.duplicateDoc(id)) {
+        dispatch({ type: 'MSG', msg: '複製できません — ブラウザの保存容量が足りません' });
+        return;
+      }
+      setDocIndex(library.readIndex());
+    },
+    [flushActiveDoc],
+  );
+
+  const deleteLibraryDoc = useCallback(
+    (id: string) => {
+      // Deleting the open one moves the editor to another document, which a live room
+      // broadcasts just like an ordinary switch does.
+      if (id === activeDocIdRef.current && !confirmCollabSwap()) return;
+      setDocIndex(library.deleteDoc(id));
+      if (id !== activeDocIdRef.current) return;
+      // The open document went with it: open whatever the library moved on to, so the editor
+      // is never left autosaving into a slot that no longer exists.
+      const entry = library.findEntry(library.readActiveId());
+      if (entry) adoptDoc(entry, library.readDoc(entry.id) ?? emptyDoc());
+    },
+    [adoptDoc, confirmCollabSwap],
+  );
+
+  /** "New" in library mode: adds a document rather than clearing this one - the diagram
+   * that was open is still there, one row down in the switcher, so there is nothing to
+   * confirm away except what it does to a live collab room. `folder` is which group the
+   * panel's ＋ was pressed in; undefined keeps the one being worked in. */
+  const newLibraryDoc = useCallback(
+    (folder?: string | null) => {
+      if (!confirmCollabSwap()) return;
+      const entry = addDoc(undefined, undefined, folder);
+      dispatch({ type: 'MSG', msg: `new document: ${entry.name}` });
+    },
+    [confirmCollabSwap, addDoc],
+  );
+
+  /* Measure the library only while its panel is on screen - the readout re-reads every slot,
+   * which is not something to do on each keystroke. The delay clears the autosave's own
+   * 300ms debounce so the figure includes the edit that triggered it. */
+  useEffect(() => {
+    if (!useDocLibrary || activePanel !== 'files') return;
+    const t = setTimeout(() => setUsedBytes(library.libraryBytes()), 350);
+    return () => clearTimeout(t);
+  }, [activePanel, docIndex, state.doc]);
+
   /** New/Open/joining a collab room all replace the current doc wholesale - confirm first if
    * there are changes since the last load/save, so a stray click/`:new`/`:o`/room link doesn't
    * silently blow away work in progress. New/Open leave it undo-recoverable; joining a room
@@ -368,6 +607,13 @@ export default function App() {
     if (collabRef.current || joiningRef.current) return;
     joiningRef.current = true;
     try {
+      // Joining someone else's room replaces the canvas with theirs, and the autosave would
+      // then write that over whichever library document happened to be open - the same loss
+      // a `#d=` link would cause, so it gets the same answer: the room lands in a document
+      // of its own. Inside the joiningRef latch so a StrictMode double-invoke (or a second
+      // hashchange) can't mint two of them. Starting a room from your own diagram
+      // (viaUrl=false) shares what is already open and must not move anywhere.
+      if (viaUrl && useDocLibrary) addDoc('共同編集');
       // TURN credentials come from a Worker; fetch before joining so peers behind a VPN
       // can relay. Best-effort (STUN-only fallback) — this never blocks joining a room.
       const iceServers = await fetchIceServers();
@@ -407,7 +653,7 @@ export default function App() {
     } finally {
       joiningRef.current = false;
     }
-  }, []);
+  }, [addDoc]);
 
   const leaveCollab = useCallback(() => {
     if (!collabRef.current) return;
@@ -467,7 +713,11 @@ export default function App() {
         dispatch({ type: 'MSG', msg: 'invalid collab room URL' });
         return;
       }
-      if (!confirmDiscard('保存されていない変更があります。共同編集ルームに参加しますか?')) return;
+      // In library mode nothing is discarded: joinCollab puts the room in its own document
+      // and the one that was open stays in the library.
+      if (!useDocLibrary && !confirmDiscard('保存されていない変更があります。共同編集ルームに参加しますか?')) {
+        return;
+      }
       // A locked room's password isn't in the URL — ask, then join from the dialog.
       if (room.locked) {
         setCollabPrompt({ kind: 'join', roomId: room.roomId });
@@ -491,13 +741,17 @@ export default function App() {
     collabRef.current?.cursorMoved(state.cursor);
   }, [state.cursor]);
 
-  /* Best-effort flush + goodbye when the tab closes, so peers see the departure
-   * immediately instead of waiting for the WebRTC connection to time out. */
+  /* Best-effort flush + goodbye when the tab closes: peers see the departure immediately
+   * instead of waiting for the WebRTC connection to time out, and the library keeps the
+   * last edits rather than losing whatever the 300ms autosave debounce still held. */
   useEffect(() => {
-    const onUnload = () => collabRef.current?.leave();
+    const onUnload = () => {
+      flushActiveDoc();
+      collabRef.current?.leave();
+    };
     window.addEventListener('beforeunload', onUnload);
     return () => window.removeEventListener('beforeunload', onUnload);
-  }, []);
+  }, [flushActiveDoc]);
 
   /* Mirror the internal shape clipboard onto the real OS clipboard (tagged so
    * we can recognize our own echo on paste) whenever it changes. This makes
@@ -524,13 +778,25 @@ export default function App() {
     const docAtStart = stateRef.current.doc;
     void (async () => {
       const doc = await decodeShareDoc(payload);
-      const loaded = doc ?? readAutosave();
       hashPendingRef.current = false;
       if (stateRef.current.doc !== docAtStart) {
         dispatch({ type: 'MSG', msg: 'share link ignored: document was edited while it loaded' });
         return;
       }
-      if (loaded) dispatch({ type: 'LOAD', doc: loaded, fileName: null });
+      let loaded: Doc | null = doc;
+      if (doc && useDocLibrary) {
+        // The shared diagram joins the library as a document of its own instead of taking
+        // the open one's place - following a link can't cost the user what they already had.
+        // Deliberately not addDoc: its flush would write this canvas - still the empty
+        // startup document, since init() skipped the stored read - over the open one's slot.
+        adoptDoc(library.createDoc('共有された図面', doc), doc);
+      } else {
+        // No library (the desktop shell), or the payload was corrupt: fall back to the
+        // stored document that init() skipped for the hash's sake.
+        const entry = useDocLibrary ? library.findEntry(activeDocIdRef.current) : null;
+        loaded = doc ?? (entry ? library.readDoc(entry.id) : readAutosave());
+        if (loaded) dispatch({ type: 'LOAD', doc: loaded, fileName: entry?.name ?? null });
+      }
       const hint = loaded ? optimizeHint(loaded) : '';
       dispatch({
         type: 'MSG',
@@ -591,6 +857,10 @@ export default function App() {
     if (hostOwnsDoc) return; // the host is the document's home, not localStorage
     const t = setTimeout(() => {
       if (hashPendingRef.current) return; // let the share-link load above resolve first
+      if (useDocLibrary) {
+        if (activeDocId) persistDoc(activeDocId, state.doc);
+        return;
+      }
       try {
         localStorage.setItem(AUTOSAVE_KEY, JSON.stringify(toCompactDoc(state.doc)));
       } catch {
@@ -598,7 +868,7 @@ export default function App() {
       }
     }, 300);
     return () => clearTimeout(t);
-  }, [state.doc]);
+  }, [state.doc, activeDocId, persistDoc]);
 
   useEffect(() => {
     try {
@@ -632,9 +902,13 @@ export default function App() {
         setRecentFiles((r) => addRecent(r, path));
       }
     } else {
-      const name = nameArg ?? s.fileName ?? 'diagram.pochi.json';
-      downloadFile(name, json, 'application/json');
-      dispatch({ type: 'SAVED', fileName: name });
+      // On the web "save" is a download. In library mode the document already lives in the
+      // library, so the download only borrows its name: state.fileName keeps naming the
+      // library entry instead of becoming the downloaded file's name.
+      const base = nameArg ?? s.fileName ?? 'diagram.pochi.json';
+      const file = /\.(json|excalidraw)$/i.test(base) ? base : `${base}.pochi.json`;
+      downloadFile(file, json, 'application/json');
+      dispatch({ type: 'SAVED', fileName: useDocLibrary ? (s.fileName ?? file) : file });
     }
   }, []);
 
@@ -644,7 +918,12 @@ export default function App() {
       dispatch({ type: 'MSG', msg: 'この画面ではファイルはホスト側から開きます' });
       return;
     }
-    if (!confirmDiscard('保存されていない変更があります。開きますか?')) return;
+    // With the document library nothing is discarded - the picked file becomes a new
+    // document and whatever was open stays in the library, one row down. What it does still
+    // do is change the document under a live collab room, hence the other confirm.
+    if (useDocLibrary ? !confirmCollabSwap() : !confirmDiscard('保存されていない変更があります。開きますか?')) {
+      return;
+    }
     const picked = hasOp('openFileDialog')
       ? await openFileDialog('json')
       : await pickFile('.json,.pochi.json,.excalidraw,application/json');
@@ -654,7 +933,8 @@ export default function App() {
       dispatch({ type: 'MSG', msg: `not a pochi or excalidraw file: ${picked.name}` });
       return;
     }
-    dispatch({ type: 'LOAD', doc: result.doc, fileName: picked.name });
+    if (useDocLibrary) addDoc(picked.name, result.doc);
+    else dispatch({ type: 'LOAD', doc: result.doc, fileName: picked.name });
     // The status bar shows one message, so everything the open path has to say has to share it
     // — including LOAD's own `opened <name>`, which is why the filename is repeated here
     // rather than letting a note replace it.
@@ -665,9 +945,13 @@ export default function App() {
     const shown = notes.filter((n): n is string => !!n);
     if (shown.length) dispatch({ type: 'MSG', msg: `opened ${picked.name} — ${shown.join(' / ')}` });
     if (isDesktop) setRecentFiles((r) => addRecent(r, picked.name));
-  }, [confirmDiscard]);
+  }, [confirmDiscard, confirmCollabSwap, addDoc]);
 
   const requestNew = useCallback(() => {
+    if (useDocLibrary) {
+      newLibraryDoc();
+      return;
+    }
     if (!confirmDiscard('保存されていない変更があります。新規作成しますか?')) return;
     // In host-doc mode this clears *this* file's canvas rather than starting an untitled
     // document, so re-apply the host's path afterwards (NEW drops it) — the next save still
@@ -675,7 +959,7 @@ export default function App() {
     const hostPath = hostOwnsDoc ? stateRef.current.fileName : null;
     dispatch({ type: 'NEW' });
     if (hostPath) dispatch({ type: 'SET_FILENAME', fileName: hostPath });
-  }, [confirmDiscard]);
+  }, [confirmDiscard, newLibraryDoc]);
 
   /** Reopens a path from the "recent files" list directly, without a dialog. Desktop only -
    * see RecentFile above. Self-heals a stale entry (file moved/deleted) by dropping it. */
@@ -1156,9 +1440,26 @@ export default function App() {
         <ActivityBar
           active={activePanel}
           onSelect={(panel) => setActivePanel((p) => (p === panel ? null : panel))}
-          showFiles={canManageFiles}
+          showFiles={canManageFiles || useDocLibrary}
+          filesLabel={canManageFiles ? 'ファイル' : '図面'}
         />
-        {activePanel === 'files' && (
+        {activePanel === 'files' && useDocLibrary && (
+          <DocsSidebar
+            index={docIndex}
+            activeId={activeDocId}
+            usedBytes={usedBytes}
+            onSwitch={switchDoc}
+            onCreate={newLibraryDoc}
+            onCreateFolder={createLibraryFolder}
+            onRename={renameLibraryDoc}
+            onMove={moveLibraryDoc}
+            onDuplicate={duplicateLibraryDoc}
+            onDelete={deleteLibraryDoc}
+            onRenameFolder={renameLibraryFolder}
+            onDeleteFolder={deleteLibraryFolder}
+          />
+        )}
+        {activePanel === 'files' && canManageFiles && (
           <FilesSidebar
             folder={filesFolder}
             onPickFolder={pickFilesFolder}
