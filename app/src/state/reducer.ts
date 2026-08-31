@@ -908,12 +908,16 @@ function handleHintKey(state: EditorState, key: string): EditorState {
 const TEXT_START_BOX = { w: GRID * 8, h: GRID * 2 };
 
 function startTextInsert(state: EditorState, p: Pt): EditorState {
-  const at = snapPt(p);
+  // `p` is where the user aimed (double-click, cursor, context menu), so it becomes the box's
+  // *center*, not its corner — same as insertShapeAt. Both TEXT_START_BOX dimensions are *even*
+  // multiples of GRID, so half of each is still a whole one and the corner lands back on the
+  // grid; an odd multiple would leave it half a step off.
+  const c = snapPt(p);
   const shape: Shape = {
     id: newId(),
     kind: 'text',
-    x: at.x,
-    y: at.y,
+    x: c.x - TEXT_START_BOX.w / 2,
+    y: c.y - TEXT_START_BOX.h / 2,
     ...TEXT_START_BOX,
     label: '',
   };
@@ -1254,15 +1258,18 @@ function repeatLastEdit(state: EditorState): EditorState {
       });
     }
     case 'text': {
-      const at = snapPt(state.cursor);
+      const c = snapPt(state.cursor);
       // Same size the original ended up: typed into a fresh TEXT_START_BOX, which the auto-fit
       // grows past for a long label but never shrinks below for a short one.
       const size = textShapeSize(edit.text);
+      // …and the same placement, so `.` reproduces the edit rather than a shifted copy: the
+      // original centered a TEXT_START_BOX on its point and then grew right/down from that
+      // top-left, so the offset here is TEXT_START_BOX's halves, not the grown box's.
       const shape: Shape = {
         id: newId(),
         kind: 'text',
-        x: at.x,
-        y: at.y,
+        x: c.x - TEXT_START_BOX.w / 2,
+        y: c.y - TEXT_START_BOX.h / 2,
         w: Math.max(TEXT_START_BOX.w, size.w),
         h: Math.max(TEXT_START_BOX.h, size.h),
         label: edit.text,

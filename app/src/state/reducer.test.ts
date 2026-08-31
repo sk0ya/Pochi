@@ -600,8 +600,9 @@ describe('. (dot repeat)', () => {
     expect(second.h).toBe(first.h);
   });
 
-  it('repeats a text creation: same text, at the new cursor', () => {
+  it('repeats a text creation: same text, placed at the new cursor exactly as t would', () => {
     let state = vimState({ shapes: [], connectors: [] });
+    const cursorAtCreate = state.cursor;
     state = key(state, 't'); // start text insert
     state = reduce(state, { type: 'INSERT_COMMIT', label: 'hello' });
     expect(state.doc.shapes).toHaveLength(1);
@@ -617,8 +618,11 @@ describe('. (dot repeat)', () => {
     expect(second.label).toBe('hello');
     expect(second.w).toBe(first.w);
     expect(second.h).toBe(first.h);
-    expect(second.x).toBe(cursorAtRepeat.x);
-    expect(second.y).toBe(cursorAtRepeat.y);
+    // The same offset from the point aimed at, not the same corner: `t` centers a
+    // TEXT_START_BOX on the cursor and grows right/down, so a repeat that anchored its
+    // top-left at the cursor would land down-right of the box it is meant to reproduce.
+    expect(second.x - cursorAtRepeat.x).toBe(first.x - cursorAtCreate.x);
+    expect(second.y - cursorAtRepeat.y).toBe(first.y - cursorAtCreate.y);
   });
 
   it('does not record editing an existing shape label as a repeatable text creation', () => {
@@ -1762,6 +1766,27 @@ describe('INSERT_SHAPE_AT: context-menu insert on empty canvas', () => {
     let st = reduce(initialState(empty, true), { type: 'INSERT_SHAPE_AT', kind: 'rect', p: { x: 0, y: 0 } });
     st = reduce(st, { type: 'INSERT_SHAPE_AT', kind: 'rect', p: { x: GRID * 40, y: GRID * 40 } });
     expect(st.doc.shapes.map((s) => s.x)).toEqual([-GRID * 5, GRID * 35]);
+  });
+});
+
+describe('DBL_CLICK / TEXT_AT: where a new text box lands', () => {
+  const empty: Doc = { shapes: [], connectors: [] };
+
+  it('centers the box on the clicked point, snapped to the grid', () => {
+    const st = reduce(initialState(empty, false), { type: 'DBL_CLICK', p: { x: 405, y: 301 } });
+    const s = st.doc.shapes[0];
+    // 405/301 snap to 400/304, and that point is the box's center — not its corner, so the
+    // caret comes up under the pointer instead of down and to the right of it.
+    expect(s.kind).toBe('text');
+    expect({ x: s.x + s.w / 2, y: s.y + s.h / 2 }).toEqual({ x: 400, y: 304 });
+    expect(st.mode).toBe('insert');
+    expect(st.editingId).toBe(s.id);
+  });
+
+  it('centers a context-menu insert the same way', () => {
+    const st = reduce(initialState(empty, false), { type: 'TEXT_AT', p: { x: GRID * 10, y: GRID * 6 } });
+    const s = st.doc.shapes[0];
+    expect({ x: s.x + s.w / 2, y: s.y + s.h / 2 }).toEqual({ x: GRID * 10, y: GRID * 6 });
   });
 });
 
