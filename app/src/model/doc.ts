@@ -796,6 +796,47 @@ function frameOwners(doc: Doc): Map<string, string> {
  * keyboard nudge) so a single continuous move only decides membership once, instead of shapes
  * potentially entering/leaving the (moving) frame's rect mid-gesture.
  */
+/**
+ * Everything writable in the frame that (transitively) holds `id`, in reading order: the
+ * frame's own title first, then its contents sorted top-to-bottom and left-to-right, recursing
+ * into a nested frame where it sits rather than after everything else. For a framework board
+ * (see model/frameworks.ts) that is exactly "the title, the column headings, then each row
+ * left to right" — the order Tab walks while filling one in (INSERT_NEXT in state/reducer.ts).
+ *
+ * `id` may be the frame itself (where the walk starts, straight after inserting a board) or
+ * anything inside it. Empty when `id` is in no frame and is not one.
+ *
+ * Position, not document order, decides: a cell dragged elsewhere in the table takes its new
+ * place in the order, not the one it was created in.
+ */
+export function frameCardOrder(doc: Doc, id: string): string[] {
+  const owner = frameOwners(doc);
+  const self = findShape(doc, id);
+  if (!self) return [];
+  let root = self.kind === 'frame' ? id : owner.get(id);
+  if (!root) return [];
+  // Ownership can be *cyclic*: two frames with identical bounds each hold the other (frameHolds
+  // is inclusive), which is exactly what two boards inserted at the same point are. Both the
+  // ascent and the walk below therefore stop at anything already seen, the same way
+  // frameContainedIds guards itself — without it, either one spins forever.
+  const seen = new Set<string>([root]);
+  for (let up = owner.get(root); up && !seen.has(up); up = owner.get(root)) {
+    root = up;
+    seen.add(root);
+  }
+  const byPosition = (a: Shape, b: Shape) => a.y - b.y || a.x - b.x;
+  const visited = new Set<string>([root]);
+  const walk = (frameId: string): string[] =>
+    doc.shapes
+      .filter((s) => owner.get(s.id) === frameId && !visited.has(s.id))
+      .sort(byPosition)
+      .flatMap((s) => {
+        visited.add(s.id);
+        return s.kind === 'frame' ? [s.id, ...walk(s.id)] : [s.id];
+      });
+  return [root, ...walk(root)];
+}
+
 export function frameContainedIds(doc: Doc, ids: string[]): string[] {
   const result = new Set(ids);
   const queue = ids.filter((id) => findShape(doc, id)?.kind === 'frame');

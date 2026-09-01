@@ -25,6 +25,7 @@ import {
 } from '../model/doc';
 import { fillTint, FLAT_FILL_DEFAULT, readableTextColor } from '../model/palette';
 import { decodeIconDrag, fetchIconDataUrl, ICON_DRAG_MIME, iconAttributionTooltip } from '../model/icons';
+import { FRAMEWORK_DRAG_MIME } from '../model/frameworks';
 import { TEMPLATE_DRAG_MIME } from '../model/templates';
 import type { Connector, FontSize, Pt, Shape } from '../model/types';
 import { FONT_LINE_H, FONT_SIZE_PX, GRID, snap, STROKE_WIDTH_BASE } from '../model/types';
@@ -766,11 +767,12 @@ export function Canvas({
     };
   };
 
-  /* Drop target for the two independent insert panels. Unknown/OS drags are deliberately
+  /* Drop target for the independent insert panels. Unknown/OS drags are deliberately
    * ignored, so they keep the browser's "no drop" cursor rather than being swallowed. */
   const onDragOver = (e: React.DragEvent<SVGSVGElement>) => {
     if (
       !e.dataTransfer.types.includes(TEMPLATE_DRAG_MIME) &&
+      !e.dataTransfer.types.includes(FRAMEWORK_DRAG_MIME) &&
       !e.dataTransfer.types.includes(ICON_DRAG_MIME)
     ) return;
     e.preventDefault();
@@ -781,6 +783,12 @@ export function Canvas({
     if (templateId) {
       e.preventDefault();
       dispatch({ type: 'INSERT_TEMPLATE', templateId, at: toWorld(e) });
+      return;
+    }
+    const frameworkId = e.dataTransfer.getData(FRAMEWORK_DRAG_MIME);
+    if (frameworkId) {
+      e.preventDefault();
+      dispatch({ type: 'INSERT_FRAMEWORK', frameworkId, at: toWorld(e) });
       return;
     }
     const icon = decodeIconDrag(e.dataTransfer.getData(ICON_DRAG_MIME));

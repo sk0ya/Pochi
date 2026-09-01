@@ -27,6 +27,7 @@ import { DocsSidebar } from './components/DocsSidebar';
 import { HelpOverlay } from './components/HelpOverlay';
 import { IconSidebar } from './components/IconSidebar';
 import { PropertiesSidebar } from './components/PropertiesSidebar';
+import { FrameworkSidebar } from './components/FrameworkSidebar';
 import { RemoteCursors } from './components/RemoteCursors';
 import { StatusBar } from './components/StatusBar';
 import { TemplateSidebar } from './components/TemplateSidebar';
@@ -1481,6 +1482,7 @@ export default function App() {
           showFiles={canManageFiles || useDocLibrary}
           filesLabel={canManageFiles ? 'ファイル' : '図面'}
         />
+        {activePanel === 'frameworks' && <FrameworkSidebar theme={theme} dispatch={dispatch} />}
         {activePanel === 'files' && useDocLibrary && (
           <DocsSidebar
             index={docIndex}

@@ -14,6 +14,7 @@ import {
   docBounds,
   findConnector,
   findShape,
+  frameCardOrder,
   frameContainedIds,
   groupIdOf,
   groupMembers,
@@ -43,8 +44,8 @@ import { applyOps } from '../collab/sync';
 import type { AppliedOps } from '../collab/sync';
 import { classifyStroke, strokeToFreedraw } from '../model/sketch';
 import type { AlignEdge, DistributeAxis } from '../model/doc';
+import { buildBoard, findFramework } from '../model/frameworks';
 import { findTemplate } from '../model/templates';
-import type { Template } from '../model/templates';
 import type { ArrowDirection, Connector, Doc, Endpoint, FontSize, IconAttribution, LoopSide, Pt, Shape, ShapeKind, StrokeWidthLevel, TextAlign, TriangleDirection } from '../model/types';
 import { GRID, emptyDoc, newId, snap, snapPt } from '../model/types';
 
@@ -261,7 +262,13 @@ export type Action =
   | { type: 'SET_CONNECTOR_LOOP_SIDE'; id: string; end: 'from' | 'to'; loopSide: LoopSide }
   | { type: 'START_INSERT'; id: string }
   | { type: 'INSERT_AUTOSIZE'; label: string }
-  | { type: 'INSERT_COMMIT'; label: string }
+  /** `id` names the item the editor was opened for. A blur firing after the editor has
+   * already moved on (Tab to the next card) would otherwise write the old text into the
+   * card now being edited. */
+  | { type: 'INSERT_COMMIT'; label: string; id?: string }
+  /** Commit, then open the next (or, with `back`, previous) card of the frame being filled
+   * in — Tab / Shift+Tab in the text editor. */
+  | { type: 'INSERT_NEXT'; label: string; back?: boolean }
   | { type: 'SET_LABEL'; id: string; label: string }
   | { type: 'COMMIT_LABEL'; id: string }
   | { type: 'EDIT_COMMIT' }
@@ -284,6 +291,7 @@ export type Action =
   | { type: 'ADD_TEXT'; text: string }
   | { type: 'PASTE_CLIP'; clip: Clipboard }
   | { type: 'INSERT_TEMPLATE'; templateId: string; at?: Pt }
+  | { type: 'INSERT_FRAMEWORK'; frameworkId: string; at?: Pt }
   | { type: 'CANCEL' }
   | { type: 'SKETCH_START'; p: Pt }
   | { type: 'SKETCH_POINT'; p: Pt }
@@ -1025,8 +1033,16 @@ function pasteClipboard(state: EditorState, clip: Clipboard, atPoint?: Pt): Edit
  * stamp lands as one group, and repeated insertions never collide with each other), centered
  * on `at` (a sidebar drag-and-drop's drop point) or, absent that, the cursor (the toolbar/vim
  * insert path). Mirrors pasteClipboard's id-remap, but also remaps groupId — a template's
- * shapes all deliberately share one groupId in their local definition (see templates.ts). */
-function insertTemplate(state: EditorState, tpl: Template, at?: Pt): EditorState {
+ * shapes all deliberately share one groupId in their local definition (see templates.ts).
+ *
+ * Typed structurally rather than as a `Template` because the framework panel builds its board
+ * from a Framework (see model/frameworks.ts) rather than loading a stored stamp, and inserts
+ * it through here — a board simply carries no groupId, so the remap is a no-op for it. */
+function insertTemplate(
+  state: EditorState,
+  tpl: { name: string; shapes: Shape[]; connectors: Connector[] },
+  at?: Pt,
+): EditorState {
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   for (const sh of tpl.shapes) {
     minX = Math.min(minX, sh.x);
@@ -1878,7 +1894,29 @@ function reduceCore(state: EditorState, action: Action): EditorState {
       return { ...state, doc: updateShape(state.doc, state.editingId, patch) };
     }
 
+    case 'INSERT_NEXT': {
+      const id = state.editingId;
+      const committed = commitInsert(state, action.label);
+      if (!id) return committed;
+      // Order comes from the committed doc: the label just typed can have grown the item, and
+      // the walk sorts by position. Unless committing *removed* it — clearing a heading deletes
+      // the text shape — in which case only the doc as it was still knows where the walk had
+      // got to, and the pass would otherwise end right there.
+      const order = findShape(committed.doc, id)
+        ? frameCardOrder(committed.doc, id)
+        : frameCardOrder(state.doc, id);
+      const from = order.indexOf(id);
+      const step = action.back ? -1 : 1;
+      for (let i = from + step; from >= 0 && i >= 0 && i < order.length; i += step) {
+        if (findShape(committed.doc, order[i])) return startEdit(committed, order[i]);
+      }
+      // Past either end this is just a commit — walking off the last card ends the pass
+      // rather than looping back over what was already filled in.
+      return committed;
+    }
+
     case 'INSERT_COMMIT':
+      if (action.id && action.id !== state.editingId) return state;
       return commitInsert(state, action.label);
 
     // Live preview while the PropertiesSidebar text field is being typed into — dispatched on
@@ -2652,6 +2690,17 @@ function reduceCore(state: EditorState, action: Action): EditorState {
     case 'INSERT_TEMPLATE': {
       const tpl = findTemplate(action.templateId);
       return tpl ? insertTemplate(state, tpl, action.at) : state;
+    }
+
+    case 'INSERT_FRAMEWORK': {
+      const fw = findFramework(action.frameworkId);
+      if (!fw) return state;
+      const inserted = insertTemplate(state, buildBoard(fw), action.at);
+      // Open the board's title straight away, the same "it appears, you type" path a drawn
+      // shape takes: a board is about something, and that something is the first thing to
+      // write. Tab walks on from here through the headings and the rows.
+      const title = inserted.selectedIds[0];
+      return title ? startEdit(inserted, title) : inserted;
     }
 
     case 'CONTEXT_MENU_OPEN': {

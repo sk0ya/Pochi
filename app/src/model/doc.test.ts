@@ -9,6 +9,7 @@ import {
   distToSegment,
   FRAME_BORDER_BAND,
   frameBorderOrLabel,
+  frameCardOrder,
   frameContainedIds,
   frameHitZone,
   inscribedBox,
@@ -486,6 +487,52 @@ describe('translateItems', () => {
     expect(moved.connectors[0].from).toEqual({ shapeId: 's1', x: 0, y: 0 });
     // free endpoint moves with the drag
     expect(moved.connectors[0].to).toEqual({ x: 55, y: 55 });
+  });
+});
+
+describe('frameCardOrder', () => {
+  it('reads the frame first, then its contents top-to-bottom and left-to-right', () => {
+    const f = frame('f', 0, 0, 300, 300);
+    const doc: Doc = {
+      shapes: [f, rect('bottom', 20, 200, 60, 40), rect('right', 200, 20, 60, 40), rect('left', 20, 20, 60, 40)],
+      connectors: [],
+    };
+    expect(frameCardOrder(doc, 'f')).toEqual(['f', 'left', 'right', 'bottom']);
+    // same order from anywhere inside it
+    expect(frameCardOrder(doc, 'bottom')).toEqual(['f', 'left', 'right', 'bottom']);
+  });
+
+  it('walks a nested frame where it sits, not after everything else', () => {
+    const doc: Doc = {
+      shapes: [
+        frame('outer', 0, 0, 400, 400),
+        rect('first', 20, 20, 60, 40),
+        frame('inner', 10, 100, 200, 200),
+        rect('nested', 20, 120, 60, 40),
+        rect('last', 20, 320, 60, 40),
+      ],
+      connectors: [],
+    };
+    expect(frameCardOrder(doc, 'nested')).toEqual(['outer', 'first', 'inner', 'nested', 'last']);
+  });
+
+  it('is empty for a shape in no frame at all', () => {
+    const doc: Doc = { shapes: [rect('loose', 0, 0, 40, 40)], connectors: [] };
+    expect(frameCardOrder(doc, 'loose')).toEqual([]);
+    expect(frameCardOrder(doc, 'gone')).toEqual([]);
+  });
+
+  it('terminates on frames that own each other (two boards dropped on the same spot)', () => {
+    // Identical bounds means each frame holds the other (frameHolds is inclusive), so
+    // ownership is a cycle — the walk has to stop rather than spin.
+    const doc: Doc = {
+      shapes: [frame('a', 0, 0, 200, 200), frame('b', 0, 0, 200, 200), rect('cell', 20, 20, 60, 40)],
+      connectors: [],
+    };
+    const order = frameCardOrder(doc, 'a');
+    expect(new Set(order)).toEqual(new Set(['a', 'b', 'cell']));
+    expect(order).toHaveLength(3);
+    expect(frameCardOrder(doc, 'cell')).toEqual(order);
   });
 });
 

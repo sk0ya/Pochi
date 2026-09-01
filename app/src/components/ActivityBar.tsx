@@ -1,6 +1,6 @@
 import { PochiIcon } from './PochiIcons';
 
-export type PanelId = 'files' | 'templates' | 'icons' | 'properties';
+export type PanelId = 'files' | 'frameworks' | 'templates' | 'icons' | 'properties';
 
 /** Labelled navigation rail. Each item toggles its panel — clicking the already-active
  * one closes it, clicking another switches to it (see App.tsx's `activePanel`).
@@ -32,6 +32,14 @@ export function ActivityBar({
           <span className="activity-label">{filesLabel}</span>
         </button>
       )}
+      <button
+        className={`activity-icon${active === 'frameworks' ? ' active' : ''}`}
+        onClick={() => onSelect('frameworks')}
+        title="仕事で使う枠 (Pros/Cons・KPT・議事録など) を挿入"
+      >
+        <PochiIcon name="frameworks" />
+        <span className="activity-label">フレーム</span>
+      </button>
       <button
         className={`activity-icon${active === 'icons' ? ' active' : ''}`}
         onClick={() => onSelect('icons')}

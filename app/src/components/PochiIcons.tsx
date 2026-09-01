@@ -1,4 +1,4 @@
-export type ActivityIconName = 'files' | 'icons' | 'templates' | 'properties';
+export type ActivityIconName = 'frameworks' | 'files' | 'icons' | 'templates' | 'properties';
 export type TemplateCategoryIconName =
   | 'all'
   | 'people'
@@ -15,6 +15,14 @@ type PochiIconName = ActivityIconName | TemplateCategoryIconName;
 
 function IconDrawing({ name }: { name: PochiIconName }) {
   switch (name) {
+    case 'frameworks':
+      // A titled outer frame split into zones — the board every framework inserts.
+      return (
+        <>
+          <path d="M2.5 3.5h15v13h-15zM2.5 7.5h15M10 7.5v9" />
+          <path d="M4.5 10.5h3M12.5 10.5h3M4.5 13.5h3M12.5 13.5h3" />
+        </>
+      );
     case 'files':
       return <path d="M2.5 5.5V4.2c0-.9.7-1.7 1.7-1.7h3l1.7 2h6.9c.9 0 1.7.8 1.7 1.7v9.1c0 1.2-1 2.2-2.2 2.2H4.7c-1.2 0-2.2-1-2.2-2.2V5.5Zm0 2h15" />;
     case 'icons':

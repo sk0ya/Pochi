@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { initialState, reduce, TOOL_KEYS } from './reducer';
 import type { EditorState } from './reducer';
-import { connectorPath, inscribedBox, labelBox, labelCenter, labelMaxWidth, shapeAt, wrapLabel } from '../model/doc';
+import { connectorPath, findShape, inscribedBox, labelBox, labelCenter, labelMaxWidth, shapeAt, wrapLabel } from '../model/doc';
 import { applyOps, SyncEngine } from '../collab/sync';
 import type { SyncOps } from '../collab/sync';
 import type { Connector, Doc, Pt, Shape } from '../model/types';
@@ -1402,6 +1402,119 @@ describe('INSERT_TEMPLATE', () => {
     const state = initialState(null, false);
     const next = reduce(state, { type: 'INSERT_TEMPLATE', templateId: 'does-not-exist' });
     expect(next).toBe(state);
+  });
+});
+
+describe('INSERT_FRAMEWORK', () => {
+  it('inserts the framework as an empty table, centered on the cursor', () => {
+    const state = initialState(null, false);
+    const next = reduce(state, { type: 'INSERT_FRAMEWORK', frameworkId: 'proscons' });
+    const shapes = next.doc.shapes;
+    expect(shapes.filter((s) => s.kind === 'frame').map((s) => s.label)).toEqual(['Pros / Cons']);
+    // headings and row names arrive written; the cells beside them are what you fill in
+    expect(shapes.filter((s) => s.kind === 'text').map((s) => s.label)).toEqual(['観点', 'Pros', 'Cons']);
+    // every cell is blank — the 観点 column included, since those are the user's own and a
+    // suggestion there would only be something to delete
+    const cells = shapes.filter((s) => s.kind === 'rect');
+    expect(cells).toHaveLength(9);
+    for (const cell of cells) expect(cell.label).toBe('');
+    // it opens the title for typing straight away — a board is about something, and that is
+    // the first thing to write — so the selection is the frame, not the whole board
+    expect(next.mode).toBe('insert');
+    expect(findShape(next.doc, next.editingId as string)?.kind).toBe('frame');
+    expect(next.selectedIds).toEqual([next.editingId]);
+    const xs = shapes.flatMap((s) => [s.x, s.x + s.w]);
+    const ys = shapes.flatMap((s) => [s.y, s.y + s.h]);
+    expect(Math.abs((Math.min(...xs) + Math.max(...xs)) / 2 - state.cursor.x)).toBeLessThan(1);
+    expect(Math.abs((Math.min(...ys) + Math.max(...ys)) / 2 - state.cursor.y)).toBeLessThan(1);
+  });
+
+  it('builds whichever framework is named', () => {
+    const next = reduce(initialState(null, false), { type: 'INSERT_FRAMEWORK', frameworkId: 'priority' });
+    expect(next.doc.shapes[0].label).toBe('緊急度 × 重要度');
+    expect(next.doc.shapes.filter((s) => s.kind === 'text').map((s) => s.label)).toEqual([
+      '重要度 ＼ 緊急度',
+      '緊急',
+      '緊急でない',
+    ]);
+  });
+
+  it('centers on an explicit `at` point (the panel drag-and-drop drop location)', () => {
+    const state = initialState(null, false);
+    const at = { x: state.cursor.x + GRID * 30, y: state.cursor.y + GRID * 12 };
+    const next = reduce(state, { type: 'INSERT_FRAMEWORK', frameworkId: 'kpt', at });
+    const xs = next.doc.shapes.flatMap((s) => [s.x, s.x + s.w]);
+    const ys = next.doc.shapes.flatMap((s) => [s.y, s.y + s.h]);
+    expect(Math.abs((Math.min(...xs) + Math.max(...xs)) / 2 - at.x)).toBeLessThan(1);
+    expect(Math.abs((Math.min(...ys) + Math.max(...ys)) / 2 - at.y)).toBeLessThan(1);
+  });
+
+  it('gives two insertions independent ids, and is undoable as a single edit', () => {
+    let state = initialState(null, false);
+    state = reduce(state, { type: 'INSERT_FRAMEWORK', frameworkId: 'kpt' });
+    const first = state.doc.shapes.length;
+    state = reduce(state, { type: 'INSERT_FRAMEWORK', frameworkId: 'kpt' });
+    expect(new Set(state.doc.shapes.map((s) => s.id)).size).toBe(first * 2);
+    state = reduce(state, { type: 'UNDO' });
+    expect(state.doc.shapes).toHaveLength(first);
+  });
+
+  it('is a no-op for an unknown framework id', () => {
+    const state = initialState(null, false);
+    expect(reduce(state, { type: 'INSERT_FRAMEWORK', frameworkId: 'does-not-exist' })).toBe(state);
+  });
+
+  it('Tab fills the whole table in: title, headings, then each row left to right', () => {
+    let state = reduce(initialState(null, false), { type: 'INSERT_FRAMEWORK', frameworkId: 'scope' });
+    const typed: string[] = [];
+    for (let i = 0; i < 20 && state.mode === 'insert'; i++) {
+      typed.push(`書いた${i}`);
+      state = reduce(state, { type: 'INSERT_NEXT', label: `書いた${i}` });
+    }
+    // title + 2 headings + 3 rows x 2 cells
+    expect(typed).toHaveLength(9);
+    const board = state.doc.shapes.find((s) => s.kind === 'frame') as { label: string };
+    expect(board.label).toBe('書いた0');
+    expect(state.doc.shapes.filter((s) => s.kind === 'text').map((s) => s.label)).toEqual(['書いた1', '書いた2']);
+    // the six cells, in reading order
+    expect(state.doc.shapes.filter((s) => s.kind === 'rect').map((s) => s.label)).toEqual([
+      '書いた3', '書いた4', '書いた5', '書いた6', '書いた7', '書いた8',
+    ]);
+    // walking off the last cell ends the pass instead of looping back
+    expect(state.mode).toBe('normal');
+    expect(state.editingId).toBeNull();
+  });
+
+  it('keeps going when the committed item is a heading the user cleared', () => {
+    // An emptied text shape is deleted on commit; the walk must not lose its place with it.
+    let state = reduce(initialState(null, false), { type: 'INSERT_FRAMEWORK', frameworkId: 'kpt' });
+    state = reduce(state, { type: 'INSERT_NEXT', label: '9月ふりかえり' }); // title -> 'Keep'
+    const cleared = state.editingId as string;
+    state = reduce(state, { type: 'INSERT_NEXT', label: '   ' }); // clears 'Keep' -> next heading
+    expect(findShape(state.doc, cleared)).toBeUndefined();
+    expect(state.mode).toBe('insert');
+    expect(findShape(state.doc, state.editingId as string)?.label).toBe('Problem');
+  });
+
+  it('does not hang when a second board lands exactly on the first', () => {
+    // Two frames with identical bounds own each other; Tab used to spin forever on that.
+    let state = initialState(null, false);
+    state = reduce(state, { type: 'INSERT_FRAMEWORK', frameworkId: 'scope' });
+    state = reduce(state, { type: 'INSERT_FRAMEWORK', frameworkId: 'scope' });
+    state = reduce(state, { type: 'INSERT_NEXT', label: '2枚目' });
+    expect(state.doc.shapes.filter((s) => s.kind === 'frame')).toHaveLength(2);
+    expect(state.mode).toBe('insert');
+  });
+
+  it('Shift+Tab walks back to the previous cell', () => {
+    let state = reduce(initialState(null, false), { type: 'INSERT_FRAMEWORK', frameworkId: 'kpt' });
+    const title = state.editingId;
+    state = reduce(state, { type: 'INSERT_NEXT', label: '9月ふりかえり' });
+    const heading = state.editingId;
+    expect(heading).not.toBe(title);
+    state = reduce(state, { type: 'INSERT_NEXT', label: 'Keep', back: true });
+    expect(state.editingId).toBe(title);
+    expect(findShape(state.doc, heading as string)?.label).toBe('Keep');
   });
 });
 

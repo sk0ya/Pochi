@@ -117,7 +117,7 @@ export function TextEditOverlay({
   };
 
   const commit = () => {
-    dispatch({ type: 'INSERT_COMMIT', label: ref.current?.value ?? '' });
+    dispatch({ type: 'INSERT_COMMIT', label: ref.current?.value ?? '', id: id ?? undefined });
   };
 
   return (
@@ -151,6 +151,12 @@ export function TextEditOverlay({
         } else if (e.key === 'Enter' && !e.shiftKey) {
           e.preventDefault();
           commit();
+        } else if (e.key === 'Tab') {
+          // Inside a frame, Tab walks to the next card (Shift+Tab back) instead of moving the
+          // browser's focus — how a framework board (model/frameworks.ts) gets filled in
+          // without reaching for the mouse between every card. Outside one it just commits.
+          e.preventDefault();
+          dispatch({ type: 'INSERT_NEXT', label: ref.current?.value ?? '', back: e.shiftKey });
         }
         e.stopPropagation();
       }}

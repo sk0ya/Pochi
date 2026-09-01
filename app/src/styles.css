@@ -300,6 +300,69 @@ body {
   letter-spacing: 0.02em;
 }
 
+/* Framework-insert panel (see FrameworkSidebar.tsx): a single scrolling column of board
+ * cards. One per row, not two like the template grid — a board is wide, so a half-width
+ * thumbnail would be unreadable. */
+.framework-sidebar {
+  width: 236px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--panel);
+  border-right: 1px solid var(--border);
+}
+
+.framework-grid {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0 8px 8px;
+}
+
+.framework-card {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  cursor: grab;
+  user-select: none;
+}
+
+.framework-card:hover {
+  background: var(--hover);
+  border-color: var(--border);
+}
+
+.framework-card:active {
+  cursor: grabbing;
+}
+
+/* The exported SVG carries its own pixel width/height; override them so the board scales to
+ * the card and keeps its aspect ratio whatever its shape. */
+.framework-thumb svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.framework-card-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.framework-card-note {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--muted);
+}
+
 /* Template-insert panel (see TemplateSidebar.tsx): a category-icon filter row on top, a
  * 2-column card grid below (scrolls on its own — the filter row stays put). */
 .template-sidebar {
