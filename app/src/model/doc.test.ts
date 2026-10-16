@@ -12,6 +12,7 @@ import {
   frameCardOrder,
   frameContainedIds,
   frameHitZone,
+  PARALLEL_GAP,
   inscribedBox,
   isSelfLoop,
   labelBox,
@@ -1006,5 +1007,48 @@ describe('deleteItem', () => {
       connectors: [{ id: 'c1', from: { shapeId: 's1', x: 0, y: 0 }, to: { x: 50, y: 50 }, label: '' }],
     };
     expect(deleteItem(doc, 's1')).toEqual({ shapes: [], connectors: [] });
+  });
+});
+
+describe('parallel connectors between the same two shapes', () => {
+  const a: Shape = { id: 'a', kind: 'rect', x: 0, y: 0, w: 100, h: 80, label: '' };
+  const b: Shape = { id: 'b', kind: 'ellipse', x: 300, y: 0, w: 100, h: 80, label: '' };
+  const conn = (id: string, from: string, to: string): Connector => ({
+    id,
+    from: { shapeId: from, x: 0, y: 0 },
+    to: { shapeId: to, x: 0, y: 0 },
+    label: '',
+  });
+
+  it('draws a lone connector centre to centre, as before', () => {
+    const doc: Doc = { shapes: [a, b], connectors: [conn('c1', 'a', 'b')] };
+    const [p, q] = connectorPath(doc, doc.connectors[0]);
+    expect(p).toEqual({ x: 100, y: 40 });
+    expect(q.y).toBeCloseTo(40);
+  });
+
+  it('spreads A→B and B→A to opposite sides instead of overlapping', () => {
+    const doc: Doc = { shapes: [a, b], connectors: [conn('c1', 'a', 'b'), conn('c2', 'b', 'a')] };
+    const p1 = connectorPath(doc, doc.connectors[0]);
+    const p2 = connectorPath(doc, doc.connectors[1]);
+    const ys1 = p1.map((p) => p.y);
+    const ys2 = p2.map((p) => p.y);
+    // Each stays horizontal, on its own side of the centre line.
+    expect(ys1[0]).toBeCloseTo(ys1[1]);
+    expect(ys2[0]).toBeCloseTo(ys2[1]);
+    expect(Math.sign(ys1[0] - 40)).toBe(-Math.sign(ys2[0] - 40));
+    expect(Math.abs(ys1[0] - ys2[0])).toBeCloseTo(PARALLEL_GAP);
+    // Ends still touch the outlines: the rect's right edge, and the ellipse's border.
+    const fromA = p1[0];
+    expect(fromA.x).toBeCloseTo(100);
+    const onB = p1[1];
+    expect(((onB.x - 350) / 50) ** 2 + ((onB.y - 40) / 40) ** 2).toBeCloseTo(1, 2);
+  });
+
+  it('leaves hand-routed connectors alone', () => {
+    const c2 = { ...conn('c2', 'b', 'a'), routing: 'orthogonal' as const };
+    const doc: Doc = { shapes: [a, b], connectors: [conn('c1', 'a', 'b'), c2] };
+    const [p] = connectorPath(doc, doc.connectors[0]);
+    expect(p.y).toBeCloseTo(40);
   });
 });

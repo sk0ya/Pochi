@@ -2327,3 +2327,44 @@ describe('collab: what a joiner broadcasts right after joining', () => {
     expect(ops.shapes.map((s) => s.id)).toEqual(['mine']);
   });
 });
+
+describe('free placement (Alt) and frames as arrow targets', () => {
+  const doc: Doc = {
+    shapes: [
+      { id: 'f', kind: 'frame', x: 0, y: 0, w: 400, h: 300, label: 'zone' },
+      { id: 's1', kind: 'rect', x: 100, y: 100, w: 120, h: 80, label: '' },
+    ],
+    connectors: [],
+  };
+
+  it("doesn't bind an arrow end to a frame's border, only to its label", () => {
+    let st = initialState(doc, false);
+    st = reduce(st, { type: 'START_ARROW_AT', p: { x: 160, y: 140 }, shapeId: 's1' });
+    st = reduce(st, { type: 'MOUSE_CURSOR', p: { x: 400, y: 160 } }); // on the frame's right border
+    expect(st.connectTarget).toBe(null);
+    st = reduce(st, { type: 'MOUSE_CURSOR', p: { x: 32, y: 16 } }); // on its label
+    expect(st.connectTarget).toBe('f');
+  });
+
+  it('with Alt, an arrow end lands loose and off-grid even over a shape', () => {
+    let st = initialState(doc, false);
+    st = reduce(st, { type: 'SET_FREE', free: true });
+    st = reduce(st, { type: 'START_ARROW_AT', p: { x: 300, y: 250 } });
+    st = reduce(st, { type: 'MOUSE_CURSOR', p: { x: 150, y: 141 } });
+    expect(st.connectTarget).toBe(null);
+    st = reduce(st, { type: 'CLICK', p: { x: 150, y: 141 } });
+    const c = st.doc.connectors[0];
+    expect(c.to).toEqual({ x: 150, y: 141 });
+    expect(c.from).toEqual({ x: 300, y: 250 });
+  });
+
+  it('with Alt, a dragged endpoint stays loose over a shape', () => {
+    const d: Doc = { ...doc, connectors: [{ id: 'c1', from: { x: 300, y: 250 }, to: { x: 350, y: 260 }, label: '' }] };
+    let st = initialState(d, false);
+    st = reduce(st, { type: 'SET_FREE', free: true });
+    st = reduce(st, { type: 'ENDPOINT_DRAG_START', id: 'c1', end: 'to' });
+    st = reduce(st, { type: 'ENDPOINT_DRAG_MOVE', id: 'c1', end: 'to', p: { x: 150, y: 140 } });
+    expect(st.doc.connectors[0].to.shapeId).toBeUndefined();
+    expect(st.connectTarget).toBe(null);
+  });
+});

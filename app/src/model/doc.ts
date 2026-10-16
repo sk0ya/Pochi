@@ -314,6 +314,38 @@ export function shapeAt(doc: Doc, p: Pt, margin = 0): Shape | undefined {
   return topmostShape(doc, p, margin);
 }
 
+/** Whether `p` is on a frame's label — the top-left zone inside its bounds. */
+function frameLabelHit(f: { x: number; y: number; w: number; h: number }, p: Pt): boolean {
+  return (
+    withinBBox(f, p) &&
+    p.x <= f.x + Math.min(FRAME_LABEL_ZONE_W, f.w) &&
+    p.y <= f.y + Math.min(FRAME_LABEL_ZONE_H, f.h)
+  );
+}
+
+function topmostConnectable(doc: Doc, p: Pt, margin: number): Shape | undefined {
+  for (let i = doc.shapes.length - 1; i >= 0; i--) {
+    const s = doc.shapes[i];
+    if (s.kind === 'frame') {
+      if (frameLabelHit(s, p)) return s;
+      continue;
+    }
+    if (withinBBox(s, p, margin)) return s;
+  }
+  return undefined;
+}
+
+/** The shape an arrow end released at `p` should attach to — `shapeAt`, except that a frame
+ * only counts when `p` is on its label. A frame is a zone that things sit in, and its border
+ * band (wide enough to grab it by) runs straight through where arrows between the shapes it
+ * holds tend to end, so letting the border bind would keep stealing ends meant to stay loose
+ * or meant for a neighbour. Aiming at the label is the deliberate "connect to the frame". */
+export function connectTargetAt(doc: Doc, p: Pt, margin = 0): Shape | undefined {
+  const exact = topmostConnectable(doc, p, 0);
+  if (exact || margin <= 0) return exact;
+  return topmostConnectable(doc, p, margin);
+}
+
 export function connectorAt(doc: Doc, p: Pt): Connector | undefined {
   for (let i = doc.connectors.length - 1; i >= 0; i--) {
     const c = doc.connectors[i];
@@ -659,7 +691,107 @@ export function connectorPath(doc: Doc, c: Connector): Pt[] {
     }
     return [endpointFoot(c.from, from, bend[0]), ...bend, endpointFoot(c.to, to, bend[1])];
   }
+  const offset = parallelOffsets(doc.connectors).get(c.id);
+  if (offset && from.shape && to.shape) {
+    const shifted = offsetPath(from.shape, to.shape, from.p, to.p, c.from.shapeId! < c.to.shapeId! ? offset : -offset);
+    if (shifted) return shifted;
+  }
   return [endpointFoot(c.from, from, to.p), endpointFoot(c.to, to, from.p)];
+}
+
+/** Spacing between connectors that run between the same two shapes. */
+export const PARALLEL_GAP = 16;
+
+/** A connector that takes part in parallel spreading: a plain straight line between the
+ * floating centres of two different shapes. Anything the user has shaped by hand (fixed
+ * anchors, bend points, orthogonal routing) already goes where they put it. */
+function spreadable(c: Connector): boolean {
+  return (
+    !!c.from.shapeId &&
+    !!c.to.shapeId &&
+    c.from.shapeId !== c.to.shapeId &&
+    !c.from.anchor &&
+    !c.to.anchor &&
+    !c.waypoints?.length &&
+    c.routing !== 'orthogonal'
+  );
+}
+
+const offsetCache = new WeakMap<Connector[], Map<string, number>>();
+
+/** Sideways offset of each connector that shares its pair of shapes with another one, so
+ * A→B and B→A (or two A→B) are drawn side by side instead of on top of each other. The sign
+ * is relative to the direction from the lower shape id to the higher, so arrows in opposite
+ * directions get opposite sides. Depends only on the connectors, so it's cached per array. */
+function parallelOffsets(connectors: Connector[]): Map<string, number> {
+  const cached = offsetCache.get(connectors);
+  if (cached) return cached;
+  const groups = new Map<string, string[]>();
+  for (const c of connectors) {
+    if (!spreadable(c)) continue;
+    const a = c.from.shapeId!;
+    const b = c.to.shapeId!;
+    const key = a < b ? `${a}|${b}` : `${b}|${a}`;
+    const g = groups.get(key);
+    if (g) g.push(c.id);
+    else groups.set(key, [c.id]);
+  }
+  const out = new Map<string, number>();
+  for (const ids of groups.values()) {
+    if (ids.length < 2) continue;
+    ids.forEach((id, k) => out.set(id, (k - (ids.length - 1) / 2) * PARALLEL_GAP));
+  }
+  offsetCache.set(connectors, out);
+  return out;
+}
+
+/** Whether `p` is inside a shape's outline (not just its bbox). */
+function insideOutline(s: Shape, p: Pt): boolean {
+  if (!withinBBox(s, p)) return false;
+  const rx = s.w / 2 || 1;
+  const ry = s.h / 2 || 1;
+  const dx = p.x - (s.x + rx);
+  const dy = p.y - (s.y + ry);
+  if (s.kind === 'ellipse') return (dx * dx) / (rx * rx) + (dy * dy) / (ry * ry) <= 1;
+  if (s.kind === 'diamond') return Math.abs(dx) / rx + Math.abs(dy) / ry <= 1;
+  if (s.kind === 'triangle') {
+    const [a, b, c] = triangleVertices(s);
+    const side = (u: Pt, v: Pt) => (v.x - u.x) * (p.y - u.y) - (v.y - u.y) * (p.x - u.x);
+    const d1 = side(a, b);
+    const d2 = side(b, c);
+    const d3 = side(c, a);
+    return !((d1 < 0 || d2 < 0 || d3 < 0) && (d1 > 0 || d2 > 0 || d3 > 0));
+  }
+  return true;
+}
+
+/** Where the segment from `inside` to `outside` crosses `s`'s outline. */
+function outlineCrossing(s: Shape, inside: Pt, outside: Pt): Pt {
+  let lo = inside;
+  let hi = outside;
+  for (let i = 0; i < 24; i++) {
+    const mid = { x: (lo.x + hi.x) / 2, y: (lo.y + hi.y) / 2 };
+    if (insideOutline(s, mid)) lo = mid;
+    else hi = mid;
+  }
+  return hi;
+}
+
+/** A straight connector between two shapes' centres, shifted `offset` to its left (seen
+ * travelling from `a` to `b`) and trimmed to both outlines. The shift is capped so the line
+ * still starts and ends inside both shapes; null when the shapes overlap too much to tell. */
+function offsetPath(sa: Shape, sb: Shape, a: Pt, b: Pt, offset: number): Pt[] | null {
+  const len = Math.hypot(b.x - a.x, b.y - a.y);
+  if (len < 1e-6) return null;
+  const cap = 0.35 * Math.min(sa.w, sa.h, sb.w, sb.h);
+  const o = Math.max(-cap, Math.min(cap, offset));
+  const nx = ((a.y - b.y) / len) * o;
+  const ny = ((b.x - a.x) / len) * o;
+  const a2 = { x: a.x + nx, y: a.y + ny };
+  const b2 = { x: b.x + nx, y: b.y + ny };
+  if (!insideOutline(sa, a2) || !insideOutline(sb, b2)) return null;
+  if (insideOutline(sa, b2) || insideOutline(sb, a2)) return null;
+  return [outlineCrossing(sa, a2, b2), outlineCrossing(sb, b2, a2)];
 }
 
 /** Point to anchor a connector's label at, and which side of it the text should grow

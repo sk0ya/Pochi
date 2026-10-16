@@ -680,7 +680,7 @@ interface DragState {
  * text editor's blur actually lands (see `pendingInsertMouseDown` below). */
 type PointerDownInfo = Pick<
   React.MouseEvent,
-  'clientX' | 'clientY' | 'button' | 'shiftKey' | 'ctrlKey' | 'target' | 'preventDefault'
+  'clientX' | 'clientY' | 'button' | 'shiftKey' | 'ctrlKey' | 'altKey' | 'target' | 'preventDefault'
 >;
 
 /* The move/up halves of a gesture are handled on `window`, not the svg (see the effect in
@@ -689,6 +689,8 @@ type PointerDownInfo = Pick<
 interface DragMoveInfo {
   clientX: number;
   clientY: number;
+  /** Alt = free placement (no grid snap, no attaching); see EditorState.free. */
+  altKey?: boolean;
 }
 interface DragUpInfo extends DragMoveInfo {
   button: number;
@@ -744,18 +746,33 @@ export function Canvas({
         drag.current = null;
         setIsPanning(false);
       }
+      // Pressing/releasing Alt mid-gesture flips free placement at once, without waiting for
+      // the next mouse move. preventDefault keeps a lone Alt from moving focus to the
+      // browser's menu.
+      if (e.key === 'Alt') {
+        e.preventDefault();
+        dispatch({ type: 'SET_FREE', free: true });
+      }
     };
     const up = (e: KeyboardEvent) => {
       if (e.key === ' ') {
         space.current = false;
         setSpaceDown(false);
       }
+      if (e.key === 'Alt') {
+        e.preventDefault();
+        dispatch({ type: 'SET_FREE', free: false });
+      }
     };
+    // Alt+Tab away never delivers the keyup.
+    const blur = () => dispatch({ type: 'SET_FREE', free: false });
     window.addEventListener('keydown', down);
     window.addEventListener('keyup', up);
+    window.addEventListener('blur', blur);
     return () => {
       window.removeEventListener('keydown', down);
       window.removeEventListener('keyup', up);
+      window.removeEventListener('blur', blur);
     };
   }, []);
 
@@ -842,11 +859,13 @@ export function Canvas({
         button: e.button,
         shiftKey: e.shiftKey,
         ctrlKey: e.ctrlKey,
+        altKey: e.altKey,
         target: e.target,
         preventDefault: () => e.preventDefault(),
       };
       return;
     }
+    dispatch({ type: 'SET_FREE', free: e.altKey });
     setHoverId(null);
     // Middle button / space+drag = pan (left drag draws instead).
     if (e.button === 1 || (e.button === 0 && space.current)) {
@@ -994,6 +1013,7 @@ export function Canvas({
 
   const onMouseMove = (e: DragMoveInfo) => {
     const d = drag.current;
+    if (e.altKey !== undefined) dispatch({ type: 'SET_FREE', free: e.altKey });
     // Also track hover while editing text (mode 'insert') so a shape's connect
     // dots stay available — dragging one starts an arrow — without first having
     // to click away to leave the text editor.
@@ -1058,6 +1078,12 @@ export function Canvas({
       const rect = { x: d.orig.x + dx, y: d.orig.y + dy, w: d.orig.w, h: d.orig.h };
       const excludeIds = new Set(state.selectedIds.length ? state.selectedIds : [d.id]);
       const others = doc.shapes.filter((s) => !excludeIds.has(s.id));
+      if (e.altKey) {
+        // Free placement: exactly where the pointer put it — no grid, no alignment guides.
+        setGuides({});
+        dispatch({ type: 'DRAG_MOVE', id: d.id, to: { x: rect.x, y: rect.y } });
+        return;
+      }
       const threshold = 6 / view.scale;
       const alignX = bestAlign(
         [rect.x, rect.x + rect.w / 2, rect.x + rect.w],
@@ -1109,6 +1135,7 @@ export function Canvas({
 
   const onMouseUp = (e: DragUpInfo) => {
     const d = drag.current;
+    if (e.altKey !== undefined) dispatch({ type: 'SET_FREE', free: e.altKey });
     drag.current = null;
     setGuides({});
     if (isPanning) setIsPanning(false);

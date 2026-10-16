@@ -36,6 +36,7 @@ import {
   toAnchor,
   resizeAnchor,
   shapeAt,
+  connectTargetAt,
   translateItems,
   updateShape,
   withinBBox,
@@ -186,6 +187,10 @@ export interface EditorState {
    * outcome would be worse than none. The Canvas draws it as a green ring (see ShapeOutline).
    */
   connectTarget: string | null;
+  /** Alt held during a pointer gesture: place exactly where the pointer is — no grid snap and
+   * no attaching arrow ends to shapes. The escape hatch for when Pochi's "what did you mean"
+   * guesses get in the way of drawing what you mean. */
+  free: boolean;
   /** Target size of the selection's bounding box while in transient `resize` mode. */
   resizeBox: { w: number; h: number } | null;
   /** Rubber-band selection rectangle being dragged (Shift+drag). */
@@ -243,6 +248,7 @@ export type Action =
   | { type: 'CLICK'; p: Pt; id?: string; shift?: boolean }
   | { type: 'DBL_CLICK'; p: Pt; id?: string }
   | { type: 'MOUSE_CURSOR'; p: Pt }
+  | { type: 'SET_FREE'; free: boolean }
   | { type: 'DRAG_START'; id: string }
   | { type: 'DRAG_MOVE'; id: string; to: Pt }
   | { type: 'CONNECTOR_DRAG_MOVE'; id: string; dx: number; dy: number }
@@ -378,6 +384,7 @@ export function initialState(doc: Doc | null, vim: boolean, fileName: string | n
     arrowFrom: null,
     arrowFromSide: null,
     connectTarget: null,
+    free: false,
     marquee: null,
     editingId: null,
     editingIsNew: false,
@@ -782,7 +789,16 @@ function insertShapeAt(state: EditorState, kind: DrawKind, p: Pt): EditorState {
  * same lookup `confirmArrow` performs, so `connectTarget` (and the ring the Canvas draws from
  * it) can never promise a connection the commit wouldn't actually make. */
 function arrowTargetId(state: EditorState): string | null {
-  return shapeAt(state.doc, state.cursor)?.id ?? null;
+  return arrowTarget(state)?.id ?? null;
+}
+
+function arrowTarget(state: EditorState): Shape | undefined {
+  return state.free ? undefined : connectTargetAt(state.doc, state.cursor);
+}
+
+/** A pointer position as the reducer should use it: on the grid, unless Alt is held. */
+function pointerPt(state: EditorState, p: Pt): Pt {
+  return state.free ? { x: p.x, y: p.y } : snapPt(p);
 }
 
 function startArrow(state: EditorState): EditorState {
@@ -805,7 +821,7 @@ function startArrow(state: EditorState): EditorState {
 
 function confirmArrow(state: EditorState): EditorState {
   if (!state.arrowFrom) return state;
-  const target = shapeAt(state.doc, state.cursor);
+  const target = arrowTarget(state);
   const selfLoop = !!target && target.id === state.arrowFrom.shapeId;
   let from = state.arrowFrom;
   let to: Endpoint;
@@ -818,7 +834,7 @@ function confirmArrow(state: EditorState): EditorState {
   } else {
     to = target
       ? { shapeId: target.id, x: target.x + target.w / 2, y: target.y + target.h / 2 }
-      : { ...snapPt(state.cursor) };
+      : { ...pointerPt(state, state.cursor) };
   }
   const c: Connector = { id: newId(), from, to, label: '' };
   return commit(state, addConnector(state.doc, c), {
@@ -1710,7 +1726,7 @@ function reduceCore(state: EditorState, action: Action): EditorState {
     }
 
     case 'CLICK': {
-      const p = snapPt(action.p);
+      const p = pointerPt(state, action.p);
       if (state.mode === 'draw') return confirmDraw({ ...state, cursor: p });
       // Snapped, like MOUSE_CURSOR: the green connect ring is drawn from the *snapped*
       // cursor's `shapeAt`, so committing from the raw point let the two disagree within
@@ -1751,9 +1767,15 @@ function reduceCore(state: EditorState, action: Action): EditorState {
 
     case 'MOUSE_CURSOR': {
       if (state.mode !== 'draw' && state.mode !== 'arrow') return state;
-      const moved = { ...state, cursor: snapPt(action.p) };
+      const moved = { ...state, cursor: pointerPt(state, action.p) };
       if (state.mode !== 'arrow') return moved;
       return { ...moved, connectTarget: arrowTargetId(moved) };
+    }
+
+    case 'SET_FREE': {
+      if (state.free === action.free) return state;
+      const next = { ...state, free: action.free };
+      return state.mode === 'arrow' ? { ...next, connectTarget: arrowTargetId(next) } : next;
     }
 
     case 'DRAG_START': {
@@ -1797,8 +1819,8 @@ function reduceCore(state: EditorState, action: Action): EditorState {
       const base = state.base ?? state.doc;
       const box = bboxOf(base, ids);
       if (!box) return state;
-      const newW = Math.max(GRID, snap(action.w));
-      const newH = Math.max(GRID, snap(action.h));
+      const newW = state.free ? Math.max(1, action.w) : Math.max(GRID, snap(action.w));
+      const newH = state.free ? Math.max(1, action.h) : Math.max(GRID, snap(action.h));
       return {
         ...state,
         doc: scaleShapes(base, ids, newW, newH, action.anchor, box.w, box.h),
@@ -1828,14 +1850,14 @@ function reduceCore(state: EditorState, action: Action): EditorState {
       const other = action.end === 'from' ? conn.to : conn.from;
       const otherEnd = action.end === 'from' ? 'to' : 'from';
       const wasLoop = isSelfLoop(conn);
-      const near = shapeAt(origDoc, action.p, ENDPOINT_ATTACH_MARGIN);
+      const near = state.free ? undefined : connectTargetAt(origDoc, action.p, ENDPOINT_ATTACH_MARGIN);
       // A self-loop's feet sit ON the shape's border, so dragging one outward — the natural
       // way to reshape the loop — would detach it on the very first pixel under a plain
       // inside-the-bbox test, collapsing the loop into a stub arrow. While the connector is
       // already a loop, its shape stays the target across a wider band; the loop only breaks
       // by dragging onto another shape or clear of that band.
       const loopShape =
-        wasLoop && other.shapeId && (!near || near.id === other.shapeId)
+        !state.free && wasLoop && other.shapeId && (!near || near.id === other.shapeId)
           ? findShape(origDoc, other.shapeId)
           : undefined;
       const target =
@@ -2014,7 +2036,7 @@ function reduceCore(state: EditorState, action: Action): EditorState {
       return { ...state, tool: action.tool };
 
     case 'START_DRAW_AT': {
-      const p = snapPt(action.p);
+      const p = pointerPt(state, action.p);
       return {
         ...state,
         mode: 'draw',
@@ -2030,16 +2052,16 @@ function reduceCore(state: EditorState, action: Action): EditorState {
       const s = action.shapeId ? findShape(state.doc, action.shapeId) : undefined;
       const from: Endpoint = s
         ? { shapeId: s.id, x: s.x + s.w / 2, y: s.y + s.h / 2 }
-        : { ...snapPt(action.p) };
+        : { ...pointerPt(state, action.p) };
       return {
         ...state,
         mode: 'arrow',
         arrowFrom: from,
-        connectTarget: arrowTargetId({ ...state, cursor: snapPt(action.p) }),
+        connectTarget: arrowTargetId({ ...state, cursor: pointerPt(state, action.p) }),
         // The pointer starts at/near a connect dot, so its side of the shape is the
         // side a self-loop should exit from if the drag closes back onto this shape.
         arrowFromSide: s ? nearestSide(s, action.p) : null,
-        cursor: snapPt(action.p),
+        cursor: pointerPt(state, action.p),
         selectedIds: [],
         count: '',
         msg: 'drag to target',
