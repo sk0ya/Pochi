@@ -42,6 +42,7 @@ import {
   updateShape,
   withinBBox,
 } from '../model/doc';
+import { plainText } from '../model/richtext';
 import { applyOps } from '../collab/sync';
 import type { AppliedOps } from '../collab/sync';
 import { classifyStroke, strokeToFreedraw } from '../model/sketch';
@@ -1298,12 +1299,14 @@ interface SearchMatch {
  * (shapes then connectors, array order) — this fixed order is what n/N cycle through. */
 function searchMatches(doc: Doc, query: string): SearchMatch[] {
   const q = query.toLowerCase();
+  // As drawn first (`**JWT**発行` is found by "JWT発行"), then as typed.
+  const hit = (label: string) => plainText(label).toLowerCase().includes(q) || label.toLowerCase().includes(q);
   const matches: SearchMatch[] = [];
   for (const s of doc.shapes) {
-    if (s.label.toLowerCase().includes(q)) matches.push({ id: s.id, pos: labelCenter(s) });
+    if (hit(s.label)) matches.push({ id: s.id, pos: labelCenter(s) });
   }
   for (const c of doc.connectors) {
-    if (c.label.toLowerCase().includes(q)) matches.push({ id: c.id, pos: connectorLabelPos(doc, c) });
+    if (hit(c.label)) matches.push({ id: c.id, pos: connectorLabelPos(doc, c) });
   }
   return matches;
 }
@@ -1726,9 +1729,14 @@ function handlePlainKey(state: EditorState, key: string, ctrl: boolean, shift: b
  * from under the caret: a fresh text shape is created roomy to type into, then sized to its
  * label, so the very first character used to snap it down to one character wide.
  */
-function fitToLabel(s: Shape, label: string, floor: { w: number; h: number }): Partial<Shape> | null {
+function fitToLabel(
+  s: Shape,
+  label: string,
+  floor: { w: number; h: number },
+  typing = false,
+): Partial<Shape> | null {
   if (s.kind !== 'text') return null;
-  const need = textShapeSize(label, s.fontSize);
+  const need = textShapeSize(label, s.fontSize, typing);
   const w = Math.max(floor.w, need.w);
   const h = Math.max(floor.h, need.h);
   if (w === s.w && h === s.h) return null;
@@ -2055,7 +2063,7 @@ function reduceCore(state: EditorState, action: Action): EditorState {
       if (state.mode !== 'insert' || !state.editingId) return state;
       const s = findShape(state.doc, state.editingId);
       if (!s) return state;
-      const patch = fitToLabel(s, action.label, editFloor(state, s));
+      const patch = fitToLabel(s, action.label, editFloor(state, s), true);
       if (!patch) return state;
       return { ...state, doc: updateShape(state.doc, state.editingId, patch) };
     }

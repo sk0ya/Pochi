@@ -1,4 +1,7 @@
 import { FONT_LINE_H, FONT_SIZE_PX, FREEDRAW_RES, GRID, snapUp } from './types';
+import { textWidth, wrapText } from './linebreak';
+import { layoutLabel, layoutSize } from './richtext';
+import type { LabelLayout } from './richtext';
 import type { Connector, Doc, Endpoint, FontSize, LoopSide, Pt, Shape, TextAlign, TriangleDirection } from './types';
 
 /** The 3 vertices of a triangle for a given bbox + apex direction. Cardinal
@@ -1482,19 +1485,6 @@ export function subsetDoc(doc: Doc, ids: string[]): Doc {
   };
 }
 
-let measureCtx: CanvasRenderingContext2D | null = null;
-
-/** Width of a single line of text in px. Falls back to a character-count estimate when there's
- * no canvas 2D context to measure with (node, i.e. the test suites). */
-function textWidth(line: string, px: number): number {
-  if (!measureCtx && typeof document !== 'undefined') {
-    measureCtx = document.createElement('canvas').getContext('2d');
-  }
-  if (!measureCtx) return line.length * px;
-  measureCtx.font = `${px}px system-ui, sans-serif`;
-  return measureCtx.measureText(line).width;
-}
-
 /** Approximate pixel size of a (possibly multi-line) label at the given font size (default 'm' = 14px). */
 export function measureLabel(label: string, fontSize?: FontSize): { w: number; h: number } {
   const px = FONT_SIZE_PX[fontSize ?? 'm'];
@@ -1503,43 +1493,6 @@ export function measureLabel(label: string, fontSize?: FontSize): { w: number; h
   for (const line of lines) w = Math.max(w, textWidth(line, px));
   return { w: Math.ceil(w), h: lines.length * FONT_LINE_H[fontSize ?? 'm'] };
 }
-
-/** Characters that may not open a wrapped line (Japanese 禁則処理: closing brackets, sentence
- * punctuation, small kana and the prolonged-sound mark), and those that may not end one. A
- * break next to these is pushed one character along so the punctuation stays with the text it
- * belongs to instead of being stranded at a line edge. */
-const NO_LINE_START = new Set(
-  Array.from('、。，．,.!?！？：；:;）)]｝}」』】〕〉》”’ーぁぃぅぇぉっゃゅょァィゥェォッャュョヶ々〜～'),
-);
-const NO_LINE_END = new Set(Array.from('（([｛{「『【〔〈《“‘'));
-/** Scripts written without spaces, so a line may break between any two of their characters. */
-const BREAKABLE_SCRIPT = /[　-ヿ㐀-䶿一-鿿豈-﫿＀-￯]/;
-
-/** Whether a wrapped line may break between these two adjacent characters. */
-function canBreakBetween(prev: string, next: string): boolean {
-  if (next === ' ' || next === '\t') return false; // trailing space rides along with its word
-  if (NO_LINE_START.has(next) || NO_LINE_END.has(prev)) return false;
-  if (prev === ' ' || prev === '\t') return true;
-  return BREAKABLE_SCRIPT.test(prev) || BREAKABLE_SCRIPT.test(next);
-}
-
-/** A line split at every break opportunity: Latin words (with their trailing spaces) stay
- * whole, space-less scripts come apart per character. */
-function breakTokens(line: string): string[] {
-  const tokens: string[] = [];
-  let cur = '';
-  for (const ch of line) {
-    if (cur !== '' && canBreakBetween(cur[cur.length - 1], ch)) {
-      tokens.push(cur);
-      cur = '';
-    }
-    cur += ch;
-  }
-  if (cur !== '') tokens.push(cur);
-  return tokens;
-}
-
-const rtrim = (s: string) => s.replace(/\s+$/, '');
 
 /**
  * `label` laid out into lines no wider than `maxWidth` px — the lines a shape actually draws,
@@ -1554,66 +1507,7 @@ const rtrim = (s: string) => s.replace(/\s+$/, '');
  * which floats free and has no box to overflow).
  */
 export function wrapLabel(label: string, maxWidth: number, fontSize?: FontSize): string[] {
-  const src = label.split('\n');
-  if (!(maxWidth > 0)) return src;
-  const px = FONT_SIZE_PX[fontSize ?? 'm'];
-  const out: string[] = [];
-  for (const line of src) {
-    if (textWidth(line, px) <= maxWidth) {
-      out.push(line);
-      continue;
-    }
-    // Wrapping the line replaces it with the lines below; a break landing on nothing but the
-    // whitespace it broke at contributes no line at all, rather than a blank one that would
-    // throw off both the line count and where the label centres.
-    const wrapped: string[] = [];
-    const push = (s: string) => {
-      if (s !== '') wrapped.push(s);
-    };
-    const tokens = breakTokens(line);
-    let cur = '';
-    let i = 0;
-    while (i < tokens.length) {
-      const tok = tokens[i];
-      if (cur === '') {
-        if (textWidth(rtrim(tok), px) <= maxWidth) {
-          cur = tok;
-        } else {
-          // Unbreakable and still too wide: cut it character by character, keeping the tail
-          // to carry on packing with.
-          let piece = '';
-          for (const ch of tok) {
-            if (piece !== '' && textWidth(piece + ch, px) > maxWidth) {
-              // Cutting mid-token still respects the one rule a break can't ignore: a
-              // character that may not open a line takes the one before it down with it.
-              let carry = '';
-              const prev = piece.slice(-1);
-              if (NO_LINE_START.has(ch) && piece.length > 1 && textWidth(prev + ch, px) <= maxWidth) {
-                carry = prev;
-                piece = piece.slice(0, -1);
-              }
-              push(rtrim(piece));
-              piece = carry;
-            }
-            piece += ch;
-          }
-          cur = piece;
-        }
-        i++;
-      } else if (textWidth(rtrim(cur + tok), px) <= maxWidth) {
-        cur += tok;
-        i++;
-      } else {
-        // Doesn't fit: close this line and retry the same token on the next one.
-        push(rtrim(cur));
-        cur = '';
-      }
-    }
-    push(rtrim(cur));
-    // A line of nothing but whitespace wraps to nothing above; keep it as the blank line it is.
-    out.push(...(wrapped.length ? wrapped : ['']));
-  }
-  return out;
+  return wrapText(label, maxWidth, FONT_SIZE_PX[fontSize ?? 'm']);
 }
 
 /** Breathing room between a label and the edge of the box holding it, per side. Splitting
@@ -1629,11 +1523,25 @@ export function labelBox(label: string, fontSize?: FontSize): { w: number; h: nu
   return { w: m.w + LABEL_PAD_X * 2, h: m.h + LABEL_PAD_Y * 2 };
 }
 
-/** Size of a text shape, whose box *is* its label: `labelBox` snapped out to whole grid steps
+/** `labelBox` for the label as it is *drawn*, with its Markdown laid out, rather than as typed. */
+function drawnLabelBox(label: string, fontSize?: FontSize): { w: number; h: number } {
+  const size = layoutSize(layoutLabel(label, 0, fontSize));
+  return size ? { w: size.w + LABEL_PAD_X * 2, h: size.h + LABEL_PAD_Y * 2 } : labelBox(label, fontSize);
+}
+
+/** Size of a text shape, whose box *is* its label: the drawn label's box snapped out to whole grid steps
  * (out, not to nearest, so the snap can't cut back into the text), floored at GRID*2 so an
- * empty or one-character shape stays big enough to grab. */
-export function textShapeSize(label: string, fontSize?: FontSize): { w: number; h: number } {
-  const box = labelBox(label, fontSize);
+ * empty or one-character shape stays big enough to grab.
+ *
+ * `typing` also makes room for the raw text, which is what the edit overlay shows: `**` and
+ * friends take up width there that they don't once drawn. */
+export function textShapeSize(label: string, fontSize?: FontSize, typing = false): { w: number; h: number } {
+  const box = drawnLabelBox(label, fontSize);
+  if (typing) {
+    const raw = labelBox(label, fontSize);
+    box.w = Math.max(box.w, raw.w);
+    box.h = Math.max(box.h, raw.h);
+  }
   return { w: Math.max(GRID * 2, snapUp(box.w)), h: Math.max(GRID * 2, snapUp(box.h)) };
 }
 
@@ -1667,3 +1575,7 @@ export function shapeLabelLines(s: Shape): string[] {
   return wrapLabel(s.label, labelMaxWidth(s), s.fontSize);
 }
 
+/** `s`'s label ready to draw: wrapped to the room the shape gives it, Markdown laid out. */
+export function shapeLabelLayout(s: Shape): LabelLayout {
+  return layoutLabel(s.label, labelMaxWidth(s), s.fontSize);
+}

@@ -173,9 +173,14 @@ export function TextEditOverlay({
         ? // A frame's label hangs off its top-left corner, so its box grows right/down from
           // there — growing around the centre would walk it off the corner it's anchored to.
           { ...inner, w, h }
-        : // Everything else centres its label: grow around the centre, matching both how the
-          // label renders and how the shape itself grows underneath.
-          { x: inner.x + (inner.w - w) / 2, y: inner.y - (h - inner.h) / 2, w, h };
+        : shape.kind === 'text'
+          ? // Its box grows right/down from the top-left as it's typed into (fitToLabel). Raw
+            // Markdown can start out wider than the box, so opening it from the same corner
+            // keeps the first keystroke from shifting the text sideways.
+            { x: inner.x, y: inner.y, w, h }
+          : // Everything else centres its label: grow around the centre, matching how the label
+            // renders.
+            { x: inner.x + (inner.w - w) / 2, y: inner.y - (h - inner.h) / 2, w, h };
     textAlign = shape.kind === 'frame' ? (shape.textAlign ?? 'left') : (shape.textAlign ?? 'center');
   } else {
     // connector label: small box on where the label renders, growing away from the

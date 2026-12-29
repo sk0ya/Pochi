@@ -22,9 +22,12 @@ import {
   resolveEndpoint,
   shapeAt,
   shapeLabelPosition,
-  shapeLabelLines,
+  shapeLabelLayout,
   triangleVertices,
 } from '../model/doc';
+import { CODE_FONT } from '../model/linebreak';
+import { CHIP_OPACITY, layoutLabel, placeLabel } from '../model/richtext';
+import type { LabelLayout, RichLayout } from '../model/richtext';
 import { fillTint, FLAT_FILL_DEFAULT, readableTextColor } from '../model/palette';
 import { decodeIconDrag, fetchIconDataUrl, ICON_DRAG_MIME, iconAttributionTooltip } from '../model/icons';
 import { FRAMEWORK_DRAG_MIME } from '../model/frameworks';
@@ -44,24 +47,81 @@ const markerKey = (hex: string): string => hex.replace('#', '');
  * white light-theme background reads the same alpha as noticeably lighter than a dark one. */
 export const FRAME_TINT_OPACITY_APP = 0.16;
 
-/** A centred label. `lines` is the text already split for drawing — wrapped to the shape it
- * sits in (see shapeLabelLines), or just the label's own newlines where there's no box to fit
+/** Drawn in place of the label being edited: the edit overlay is translucent, and the raw text
+ * in it doesn't line up with the laid-out one underneath. */
+const NO_LABEL: LabelLayout = { rich: false, lines: [] };
+
+/** A label with Markdown in it. Placement is all decided in model/richtext.ts, which the SVG
+ * export draws from too. */
+function RichLabel({
+  layout,
+  x,
+  y,
+  color,
+  anchor,
+  baseline,
+}: {
+  layout: RichLayout;
+  x: number;
+  y: number;
+  color: string;
+  anchor: 'middle' | 'start' | 'end';
+  baseline: 'middle' | 'hanging';
+}) {
+  const { chips, texts } = placeLabel(layout, x, y, anchor, baseline);
+  return (
+    <g fill={color} style={{ userSelect: 'none', pointerEvents: 'none' }}>
+      {chips.map((c, i) => (
+        <rect key={i} x={c.x} y={c.y} width={c.w} height={c.h} rx={3} fillOpacity={CHIP_OPACITY} />
+      ))}
+      {texts.map((t, i) => (
+        <text
+          key={i}
+          x={t.x}
+          y={t.y}
+          fontSize={t.px}
+          textAnchor={t.anchor}
+          dominantBaseline={baseline}
+          xmlSpace="preserve"
+        >
+          {t.runs.map((r, j) => (
+            <tspan
+              key={j}
+              fontWeight={r.bold ? 'bold' : undefined}
+              textDecoration={r.strike ? 'line-through' : undefined}
+              fontFamily={r.code ? CODE_FONT : undefined}
+            >
+              {r.text}
+            </tspan>
+          ))}
+        </text>
+      ))}
+    </g>
+  );
+}
+
+/** A centred label. `layout` is the text already split for drawing — wrapped to the shape it
+ * sits in (see shapeLabelLayout), or just the label's own newlines where there's no box to fit
  * inside (connectors). */
 function Label({
-  lines,
+  layout,
   cx,
   cy,
   color,
   fontSize,
   anchor = 'middle',
 }: {
-  lines: string[];
+  layout: LabelLayout;
   cx: number;
   cy: number;
   color?: string;
   fontSize?: FontSize;
   anchor?: 'middle' | 'start' | 'end';
 }) {
+  if (layout.rich) {
+    return <RichLabel layout={layout} x={cx} y={cy} color={color ?? 'var(--shape-text)'} anchor={anchor} baseline="middle" />;
+  }
+  const { lines } = layout;
   if (!lines.length || (lines.length === 1 && lines[0] === '')) return null;
   const lineH = FONT_LINE_H[fontSize ?? 'm'];
   const startY = cy - ((lines.length - 1) * lineH) / 2;
@@ -86,20 +146,24 @@ function Label({
  * shape's centered label) — the visual cue that distinguishes a frame's label placement from
  * the container itself, per the feature's design (see FRAME_LABEL_PAD_X/Y in model/doc.ts). */
 function FrameLabel({
-  lines,
+  layout,
   x,
   y,
   color,
   fontSize,
   anchor = 'start',
 }: {
-  lines: string[];
+  layout: LabelLayout;
   x: number;
   y: number;
   color?: string;
   fontSize?: FontSize;
   anchor?: 'middle' | 'start' | 'end';
 }) {
+  if (layout.rich) {
+    return <RichLabel layout={layout} x={x} y={y} color={color ?? 'var(--muted)'} anchor={anchor} baseline="hanging" />;
+  }
+  const { lines } = layout;
   if (!lines.length || (lines.length === 1 && lines[0] === '')) return null;
   const lineH = FONT_LINE_H[fontSize ?? 'm'];
   return (
@@ -233,12 +297,14 @@ function ShapeOutline({
 
 function ShapeView({
   s,
+  editing,
   selected,
   hot,
   tool,
   inv,
 }: {
   s: Shape;
+  editing: boolean;
   selected: boolean;
   hot: boolean;
   tool: string;
@@ -268,8 +334,8 @@ function ShapeView({
   // stacks up inside it instead of running out past the edges. Memoized on what the wrap
   // depends on (not, notably, x/y): this runs for every shape on every canvas render — hover,
   // pan, each frame of a drag — and wrapping a long label costs a measurement per token.
-  const labelLines = useMemo(
-    () => shapeLabelLines(s),
+  const labelLayout = useMemo(
+    () => shapeLabelLayout(s),
     [s.label, s.w, s.kind, s.direction, s.fontSize],
   );
   const haloColor = selected ? 'var(--accent)' : hot ? 'var(--accent-dim)' : undefined;
@@ -412,7 +478,7 @@ function ShapeView({
       )}
       {s.kind === 'frame' ? (
         <FrameLabel
-          lines={labelLines}
+          layout={editing ? NO_LABEL : labelLayout}
           x={labelPos.x}
           y={labelPos.y}
           color={s.color}
@@ -421,7 +487,7 @@ function ShapeView({
         />
       ) : (
         <Label
-          lines={labelLines}
+          layout={editing ? NO_LABEL : labelLayout}
           cx={labelPos.x}
           cy={labelPos.y}
           color={
@@ -1635,7 +1701,7 @@ export function Canvas({
         <Label
           // A connector label floats on the line with no box around it, so nothing to wrap to:
           // only its own newlines split it.
-          lines={c.label.split('\n')}
+          layout={mode === 'insert' && state.editingId === c.id ? NO_LABEL : layoutLabel(c.label, 0, c.fontSize)}
           cx={labelPos.x}
           cy={labelPos.y}
           anchor={labelPos.anchor}
@@ -1751,6 +1817,7 @@ export function Canvas({
           <ShapeView
             key={s.id}
             s={s}
+            editing={mode === 'insert' && state.editingId === s.id}
             selected={state.selectedIds.includes(s.id)}
             hot={hotShape?.id === s.id || sweeping.has(s.id)}
             tool={state.tool}

@@ -4,9 +4,12 @@ import {
   docBounds,
   freedrawPathD,
   shapeLabelPosition,
-  shapeLabelLines,
+  shapeLabelLayout,
   triangleVertices,
 } from './doc';
+import { CODE_FONT } from './linebreak';
+import { CHIP_OPACITY, layoutLabel, placeLabel } from './richtext';
+import type { LabelLayout } from './richtext';
 import { fillTint, FLAT_FILL_DEFAULT, readableTextColor } from './palette';
 import { FONT_LINE_H, FONT_SIZE_PX, STROKE_WIDTH_BASE } from './types';
 import type { Doc, FontSize, Shape } from './types';
@@ -64,7 +67,7 @@ const THEMES: Record<ExportTheme, ThemeColors> = {
 };
 
 function labelSvg(
-  lines: string[],
+  layout: LabelLayout,
   x: number,
   y: number,
   color: string,
@@ -72,6 +75,28 @@ function labelSvg(
   anchor: 'middle' | 'start' | 'end' = 'middle',
   baseline: 'middle' | 'hanging' = 'middle',
 ): string {
+  if (layout.rich) {
+    const { chips, texts } = placeLabel(layout, x, y, anchor, baseline);
+    return [
+      ...chips.map(
+        (c) =>
+          `<rect x="${c.x}" y="${c.y}" width="${c.w}" height="${c.h}" rx="3" fill="${color}" fill-opacity="${CHIP_OPACITY}"/>`,
+      ),
+      ...texts.map((t) => {
+        const runs = t.runs
+          .map((r) => {
+            const attrs =
+              (r.bold ? ' font-weight="bold"' : '') +
+              (r.strike ? ' text-decoration="line-through"' : '') +
+              (r.code ? ` font-family="${CODE_FONT}"` : '');
+            return `<tspan${attrs}>${esc(r.text)}</tspan>`;
+          })
+          .join('');
+        return `<text x="${t.x}" y="${t.y}" fill="${color}" font-family="system-ui, sans-serif" font-size="${t.px}" text-anchor="${t.anchor}" dominant-baseline="${baseline}" xml:space="preserve">${runs}</text>`;
+      }),
+    ].join('');
+  }
+  const { lines } = layout;
   if (!lines.length || (lines.length === 1 && lines[0] === '')) return '';
   const lineH = FONT_LINE_H[fontSize ?? 'm'];
   const startY = baseline === 'hanging' ? y : y - ((lines.length - 1) * lineH) / 2;
@@ -94,7 +119,7 @@ function shapeSvg(s: Shape, t: ThemeColors): string {
     const body = `${tint}<rect x="${s.x}" y="${s.y}" width="${s.w}" height="${s.h}" rx="8" fill="none" stroke="${stroke}" stroke-width="${STROKE_WIDTH_BASE[s.strokeWidth ?? 'm']}"${dashAttr}/>`;
     const labelColor = s.color ?? t.frameStroke;
     const labelPos = shapeLabelPosition(s);
-    return body + labelSvg(shapeLabelLines(s), labelPos.x, labelPos.y, labelColor, s.fontSize, labelPos.anchor, 'hanging');
+    return body + labelSvg(shapeLabelLayout(s), labelPos.x, labelPos.y, labelColor, s.fontSize, labelPos.anchor, 'hanging');
   }
   const cx = s.x + s.w / 2;
   const cy = s.y + s.h / 2;
@@ -127,7 +152,7 @@ function shapeSvg(s: Shape, t: ThemeColors): string {
       : t.text;
   const labelPos = shapeLabelPosition(s);
   // Same wrapped lines the canvas draws, so an export is what was on screen.
-  return body + labelSvg(shapeLabelLines(s), labelPos.x, labelPos.y, labelColor, s.fontSize, labelPos.anchor);
+  return body + labelSvg(shapeLabelLayout(s), labelPos.x, labelPos.y, labelColor, s.fontSize, labelPos.anchor);
 }
 
 function markerDef(id: string, hex: string): string {
@@ -169,7 +194,7 @@ export function exportSvg(doc: Doc, theme: ExportTheme = 'light'): string {
     if (c.label) {
       const { x: mx, y: my, anchor } = connectorLabelPos(doc, c);
       // No box around a connector label to wrap it to (see the canvas's Label).
-      parts.push(labelSvg(c.label.split('\n'), mx, my, c.color ?? t.connectorLabel, c.fontSize, anchor));
+      parts.push(labelSvg(layoutLabel(c.label, 0, c.fontSize), mx, my, c.color ?? t.connectorLabel, c.fontSize, anchor));
     }
   }
 
