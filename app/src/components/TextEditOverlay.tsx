@@ -10,7 +10,8 @@ import {
   wrapLabel,
 } from '../model/doc';
 import { FONT_LINE_H, FONT_SIZE_PX } from '../model/types';
-import { isTextEntry } from '../dom';
+import type { LoopSide } from '../model/types';
+import { flowKey, isTextEntry } from '../dom';
 import { TEXT_START_BOX } from '../state/reducer';
 import type { Action, EditorState } from '../state/reducer';
 
@@ -39,9 +40,12 @@ const CONNECTOR_BOX_H = 40;
 export function TextEditOverlay({
   state,
   dispatch,
+  onFlowKey,
 }: {
   state: EditorState;
   dispatch: Dispatch<Action>;
+  /** Alt+hjkl pressed while writing: what's written has been committed by then. */
+  onFlowKey: (flow: { side: LoopSide; grow: boolean }) => void;
 }) {
   const ref = useRef<HTMLTextAreaElement>(null);
   const editing = state.mode === 'insert';
@@ -258,7 +262,15 @@ export function TextEditOverlay({
         // deliberately follows vim, whose insert mode also keeps what you typed on the way out.
         // The whole point of the auto-recognise and double-click flows is "shape appears, type,
         // leave", so having Esc discard the text would break the app's main path.
-        if (e.key === 'Escape') {
+        const flow = flowKey(e.nativeEvent);
+        if (flow) {
+          // Straight on to the next box, without an Enter in between.
+          e.preventDefault();
+          if (!e.repeat) {
+            commit();
+            onFlowKey(flow);
+          }
+        } else if (e.key === 'Escape') {
           e.preventDefault();
           commit();
         } else if (e.key === 'Enter' && e.altKey) {

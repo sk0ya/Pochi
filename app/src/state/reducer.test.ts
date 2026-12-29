@@ -2758,3 +2758,50 @@ describe('TIDY', () => {
     expect(reduce(st, { type: 'TIDY' }).undo).toBe(st.undo);
   });
 });
+
+describe('Alt+hjkl', () => {
+  const doc: Doc = {
+    shapes: [
+      rect('a', 0, 0), rect('b', GRID * 10, GRID), rect('far', GRID * 30, 0), rect('below', GRID, GRID * 12),
+      frame('F', GRID * 9, -GRID, GRID * 40, GRID * 8),
+    ],
+    connectors: [],
+  };
+  const middle = { x: GRID * 31, y: 0 };
+  const step = (st: EditorState, side: 'left' | 'right' | 'top' | 'bottom') => reduce(st, { type: 'STEP_SIDE', side, middle });
+
+  it('steps to the neighbour on that side, past the frame around it', () => {
+    let st = step(plain(doc, ['a']), 'right');
+    expect(st.selectedIds).toEqual(['b']);
+    st = step(st, 'right');
+    expect(st.selectedIds).toEqual(['far']);
+    expect(step(st, 'right').selectedIds).toEqual(['far']);
+    expect(step(plain(doc, ['a']), 'bottom').selectedIds).toEqual(['below']);
+  });
+
+  it('starts from the middle of the screen with nothing selected', () => {
+    expect(step(plain(doc), 'left').selectedIds).toEqual(['far']);
+  });
+
+  it('selects a group whole', () => {
+    const grouped = { ...doc, shapes: doc.shapes.map((s) => (s.id === 'b' || s.id === 'far' ? { ...s, groupId: 'g' } : s)) };
+    expect(step(plain(grouped, ['a']), 'right').selectedIds).toEqual(['b', 'far']);
+  });
+
+  it('grows a connected shape and starts writing in it, vim on or off', () => {
+    for (const vim of [false, true]) {
+      const start = { ...initialState(doc, vim), selectedIds: ['below'] };
+      const st = reduce(start, { type: 'GROW_SIDE', side: 'right' });
+      expect(st.mode).toBe('insert');
+      const grown = findShape(st.doc, st.editingId!)!;
+      expect(grown.x).toBeGreaterThan(GRID * 5);
+      expect(st.doc.connectors[0]).toMatchObject({ from: { shapeId: 'below' }, to: { shapeId: grown.id } });
+      const done = reduce(st, { type: 'INSERT_COMMIT', label: '次' });
+      expect(reduce(done, { type: 'UNDO' }).doc).toBe(doc);
+    }
+  });
+
+  it('needs a shape to grow from', () => {
+    expect(reduce(plain(doc), { type: 'GROW_SIDE', side: 'right' }).doc).toBe(doc);
+  });
+});

@@ -4,11 +4,12 @@ import {
   frameContainedIds,
   frameOwners,
   measureLabel,
+  SIDE_NORM,
   translateItems,
   updateShape,
 } from './doc';
 import { layoutLabel, layoutSize } from './richtext';
-import type { Connector, Doc, Pt, Shape } from './types';
+import type { Connector, Doc, LoopSide, Pt, Shape } from './types';
 import { GRID, snap, snapUp } from './types';
 
 /**
@@ -456,6 +457,64 @@ function alignLayers(cells: Cell[], layers: number[][], gap: number): void {
     for (let k = layers.length - 2; k >= 0; k--) toward(layers[k], 'next');
   }
   for (let k = 1; k < layers.length; k++) toward(layers[k], 'prev');
+}
+
+/** Where a `w`×`h` box grown out of `src` toward `side` goes: one step along, level with it — or,
+ * where that's taken (a second branch), slid along that side to the first free place. */
+export function spotBeside(doc: Doc, src: Shape, side: LoopSide, w: number, h: number): Pt {
+  const norm = SIDE_NORM[side];
+  const sign = { x: Math.sign(norm.x - 0.5), y: Math.sign(norm.y - 0.5) };
+  const c = centre(src);
+  const at = {
+    x: c.x + sign.x * (src.w / 2 + FLOW_GAP + w / 2) - w / 2,
+    y: c.y + sign.y * (src.h / 2 + FLOW_GAP + h / 2) - h / 2,
+  };
+  const taken = () =>
+    doc.shapes.some(
+      (s) => s.kind !== 'frame' && s.x < at.x + w && s.x + s.w > at.x && s.y < at.y + h && s.y + s.h > at.y,
+    );
+  // 0, +1, -1, +2, -2 … steps along the side.
+  for (let i = 1; i < 40 && taken(); i++) {
+    const step = i % 2 ? i : -i;
+    if (sign.x) at.y += step * (h + SIBLING_GAP);
+    else at.x += step * (w + SIBLING_GAP);
+  }
+  return at;
+}
+
+/** The shape next to `from` on `side`: the nearest one that way, one straight across counting as
+ * nearer than one off to the side. `skip` are the shapes `from` stands for. A frame counts only
+ * while it's empty — otherwise it's what's in it that's next. */
+export function neighbour(
+  doc: Doc,
+  from: { x: number; y: number; w: number; h: number },
+  side: LoopSide,
+  skip: string[],
+): Shape | undefined {
+  const across = side === 'left' || side === 'right';
+  const sign = side === 'left' || side === 'top' ? -1 : 1;
+  const filled = new Set(frameOwners(doc).values());
+  const o = centre(from);
+  let best: Shape | undefined;
+  let bestScore = Infinity;
+  for (const s of doc.shapes) {
+    if (skip.includes(s.id) || (s.kind === 'frame' && filled.has(s.id))) continue;
+    const c = centre(s);
+    const along = sign * (across ? c.x - o.x : c.y - o.y);
+    const aside = Math.abs(across ? c.y - o.y : c.x - o.x);
+    if (along <= 0) continue;
+    // Room between the two, seen along and across the way we're going.
+    const gapAlong = Math.max(0, along - (across ? from.w + s.w : from.h + s.h) / 2);
+    const gapAside = Math.max(0, aside - (across ? from.h + s.h : from.w + s.w) / 2);
+    // More sideways than ahead, clear of this one that way: that's another direction's neighbour.
+    if (gapAside > 0 && aside > along * 2) continue;
+    const score = gapAlong + gapAside * 2 + aside * 0.2 + along * 0.01;
+    if (score < bestScore) {
+      best = s;
+      bestScore = score;
+    }
+  }
+  return best;
 }
 
 function unionFind(n: number): { find: (i: number) => number; join: (a: number, b: number) => void } {

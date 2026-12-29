@@ -35,14 +35,14 @@ import { TemplateSidebar } from './components/TemplateSidebar';
 import { TextEditOverlay } from './components/TextEditOverlay';
 import { Toolbar } from './components/Toolbar';
 import { docToExcalidraw, excalidrawToDoc } from './excalidraw';
-import { isArmedEditor, isTextEntry } from './dom';
+import { flowKey, isArmedEditor, isTextEntry } from './dom';
 import * as library from './library';
 import type { LibraryEntry, LibraryIndex } from './library';
 import { findShape, subsetDoc } from './model/doc';
 import { encodeImageForStorage, heavyImageShapes, shouldReencodeImage } from './model/image';
 import { exportBackground, exportSvg, exportViewport } from './model/svg';
 import type { ExportTheme } from './model/svg';
-import type { Doc, Pt } from './model/types';
+import type { Doc, LoopSide, Pt } from './model/types';
 import { emptyDoc, GRID } from './model/types';
 import { copySvgAsPng } from './pngClipboard';
 import { decodeShareDoc, encodeShareDoc, fromCompactDoc, SHARE_URL_WARN_CHARS, toCompactDoc } from './share';
@@ -1313,6 +1313,20 @@ export default function App() {
     [save, open, requestNew, doExportSvg, doExportExcalidraw, doCopyPng, doShare, doOptimize, startCollab, leaveCollab],
   );
 
+  /** Alt+hjkl / Alt+Shift+hjkl (see flowKey). */
+  const moveOrGrow = useCallback(
+    ({ side, grow }: { side: LoopSide; grow: boolean }) => {
+      if (grow) {
+        dispatch({ type: 'GROW_SIDE', side });
+        return;
+      }
+      const v = visibleRect();
+      dispatch({ type: 'STEP_SIDE', side, middle: { x: v.x + v.w / 2, y: v.y + v.h / 2 } });
+      dispatch({ type: 'CENTER', ...viewport(), onlyIfOffscreen: true });
+    },
+    [viewport, visibleRect],
+  );
+
   /* global keyboard */
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1368,6 +1382,16 @@ export default function App() {
           }
           return;
         }
+      }
+
+      // Ahead of everything that lets Alt combinations go by. The armed editor has the focus while
+      // a shape is selected, and this has to work from there.
+      const flow = flowKey(e);
+      if (flow) {
+        e.preventDefault();
+        // A held key walks along the diagram but doesn't go on spawning boxes.
+        if (!s.showHelp && !(flow.grow && e.repeat)) moveOrGrow(flow);
+        return;
       }
 
       // Ctrl+Alt+C, not Ctrl+Shift+C: the latter is Chromium's "inspect element"
@@ -1495,7 +1519,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [save, open, doCopyPng, viewport, viewportCenter]);
+  }, [save, open, doCopyPng, moveOrGrow, viewport, viewportCenter]);
 
   /* Bring what's being written into view: clicking onward with the connect dots, or Tab-ing
    * through a frame, soon runs past the edge of the screen. Slides just far enough, and only
@@ -1629,7 +1653,7 @@ export default function App() {
           <Canvas state={state} dispatch={dispatch} svgRef={canvasRef} />
           <RemoteCursors cursors={peerCursors} view={state.view} />
           <SelectionBar state={state} dispatch={dispatch} />
-          <TextEditOverlay state={state} dispatch={dispatch} />
+          <TextEditOverlay state={state} dispatch={dispatch} onFlowKey={moveOrGrow} />
           <ContextMenu state={state} dispatch={dispatch} onInsertImage={(at) => void importImage(at)} />
         </div>
       </div>

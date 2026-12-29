@@ -48,7 +48,7 @@ import type { AppliedOps } from '../collab/sync';
 import { classifyStroke, strokeToFreedraw } from '../model/sketch';
 import type { AlignEdge, DistributeAxis } from '../model/doc';
 import { buildBoard, findFramework } from '../model/frameworks';
-import { tidyDoc } from '../model/layout';
+import { neighbour, spotBeside, tidyDoc } from '../model/layout';
 import type { FlowDir } from '../model/layout';
 import { findTemplate } from '../model/templates';
 import type { ArrowDirection, Connector, Doc, Endpoint, FontSize, IconAttribution, LoopSide, Pt, Shape, ShapeKind, StrokeWidthLevel, TextAlign, TriangleDirection } from '../model/types';
@@ -269,6 +269,10 @@ export type Action =
   | { type: 'DRAG_DUPLICATE'; id: string }
   /** Clicking a connect dot: the same shape again on that side, already connected. */
   | { type: 'GROW_SHAPE'; id: string; p: Pt }
+  /** Alt+hjkl: on to the next shape that way. `middle` is the centre of the screen. */
+  | { type: 'STEP_SIDE'; side: LoopSide; middle: Pt }
+  /** Alt+Shift+hjkl: a new shape that way, connected and ready to be written in. */
+  | { type: 'GROW_SIDE'; side: LoopSide }
   /** After an arrow was dropped on empty canvas: offer a shape to put at its end. */
   | { type: 'OFFER_LINK'; screen: Pt; world: Pt }
   | { type: 'DRAG_MOVE'; id: string; to: Pt }
@@ -862,43 +866,27 @@ function insertShapeAt(state: EditorState, kind: DrawKind, p: Pt, link?: string)
   });
 }
 
-/** Gap a grown shape leaves for the arrow between it and its source. */
-const GROW_GAP = GRID * 5;
-
 /**
- * Adds a shape like `id` on the side of it nearest `p`, connected by an arrow — what clicking a
- * connect dot does, so a flow is built by clicking onward rather than by drawing, sizing and
+ * Adds a shape like `id` on the given side of it, connected by an arrow — what clicking a
+ * connect dot or Alt+Shift+hjkl does, so a flow is built by clicking onward rather than by drawing, sizing and
  * wiring up each box. It copies the look and size but not the text. If the spot is taken (a
  * second branch off the same side), the new shape slides along that side to the first free one.
+ *
+ * `write` opens its text even in vim mode: someone growing a diagram from the keyboard is about
+ * to say what the next box is.
  */
-function growShape(state: EditorState, id: string, p: Pt): EditorState {
+function growShape(state: EditorState, id: string, side: LoopSide, write = !state.vim): EditorState {
   const src = findShape(state.doc, id);
   if (!src) return state;
-  const norm = SIDE_NORM[nearestSide(src, p)];
-  const sign = { x: Math.sign(norm.x - 0.5), y: Math.sign(norm.y - 0.5) };
   // An image or a pen stroke has no blank version of itself to repeat.
   const plain = src.kind === 'image' || src.kind === 'freedraw' || src.kind === 'text';
   const w = plain ? DEFAULT_W : src.w;
   const h = plain ? DEFAULT_H : src.h;
   const c = centerOf(src);
-  const at = {
-    x: c.x + sign.x * (src.w / 2 + GROW_GAP + w / 2) - w / 2,
-    y: c.y + sign.y * (src.h / 2 + GROW_GAP + h / 2) - h / 2,
-  };
-  const taken = (x: number, y: number) =>
-    state.doc.shapes.some(
-      (s) => s.kind !== 'frame' && s.x < x + w && s.x + s.w > x && s.y < y + h && s.y + s.h > y,
-    );
-  // 0, +1, -1, +2, -2 … steps along the side.
-  for (let i = 1; i < 40 && taken(at.x, at.y); i++) {
-    const step = i % 2 ? i : -i;
-    if (sign.x) at.y += step * (h + GRID * 2);
-    else at.x += step * (w + GRID * 2);
-  }
   const shape: Shape = {
     id: newId(),
     kind: plain ? 'rect' : src.kind,
-    ...at,
+    ...spotBeside(state.doc, src, side, w, h),
     w,
     h,
     label: '',
@@ -921,8 +909,42 @@ function growShape(state: EditorState, id: string, p: Pt): EditorState {
     label: '',
   };
   const doc = addConnector(addShape(state.doc, shape), link);
-  if (!state.vim) return editNew(state, doc, shape);
+  if (write) return editNew(state, doc, shape);
   return commit(state, doc, { selectedIds: [shape.id], count: '', msg: 'placed (i: add text)' });
+}
+
+/** The one shape the keyboard acts on: the selected one, or in a selected group the one last
+ * clicked. */
+function currentShape(state: EditorState): Shape | undefined {
+  const { selectedIds, activeId } = state;
+  const id = selectedIds.length === 1 ? selectedIds[0] : selectedIds.find((i) => i === activeId);
+  return id ? findShape(state.doc, id) : undefined;
+}
+
+/** Alt+hjkl: selects the next shape over on `side`. With nothing selected, starts at the one
+ * nearest `middle`, the centre of the screen. */
+function stepSide(state: EditorState, side: LoopSide, middle: Pt): EditorState {
+  const { doc, selectedIds: ids } = state;
+  if (!doc.shapes.length) return { ...state, msg: '図形がありません' };
+  let target: Shape | undefined;
+  if (ids.length) {
+    // An arrow on its own is a place to step from too: where its label goes.
+    const link = findConnector(doc, ids[0]);
+    const from = currentShape(state) ?? bboxOf(doc, ids) ?? (link && { ...connectorLabelPos(doc, link), w: 0, h: 0 });
+    target = from && neighbour(doc, from, side, ids);
+    if (!target) return { ...state, msg: 'その方向に図形はありません' };
+  } else {
+    const far = (s: Shape) => Math.hypot(centerOf(s).x - middle.x, centerOf(s).y - middle.y);
+    target = doc.shapes.reduce((best, s) => (far(s) < far(best) ? s : best));
+  }
+  return {
+    ...state,
+    selectedIds: unitOf(state, target.id),
+    activeId: target.id,
+    cursor: snapPt(labelCenter(target)),
+    count: '',
+    msg: '',
+  };
 }
 
 /** The shape a new arrow would attach to if confirmed with the cursor where it is now — the
@@ -1923,8 +1945,22 @@ function reduceCore(state: EditorState, action: Action): EditorState {
       };
     }
 
-    case 'GROW_SHAPE':
-      return growShape(state, action.id, action.p);
+    case 'GROW_SHAPE': {
+      const src = findShape(state.doc, action.id);
+      return src ? growShape(state, action.id, nearestSide(src, action.p)) : state;
+    }
+
+    case 'STEP_SIDE':
+      return state.mode === 'normal' ? stepSide(state, action.side, action.middle) : state;
+
+    case 'GROW_SIDE': {
+      if (state.mode !== 'normal') return state;
+      const src = currentShape(state);
+      if (!src) return { ...state, msg: '伸ばす元の図形を1つ選んでください' };
+      const grown = growShape(state, src.id, action.side, true);
+      const shape = currentShape(grown);
+      return shape ? { ...grown, cursor: snapPt(centerOf(shape)) } : grown;
+    }
 
     case 'OFFER_LINK': {
       const c = state.selectedIds.length === 1 ? findConnector(state.doc, state.selectedIds[0]) : undefined;
