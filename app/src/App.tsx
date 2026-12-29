@@ -29,6 +29,7 @@ import { ContextMenu } from './components/ContextMenu';
 import { DocsSidebar } from './components/DocsSidebar';
 import { HelpOverlay } from './components/HelpOverlay';
 import { IconSidebar } from './components/IconSidebar';
+import { usePresentation } from './components/Presentation';
 import { PropertiesSidebar } from './components/PropertiesSidebar';
 import { FrameworkSidebar } from './components/FrameworkSidebar';
 import { RemoteCursors } from './components/RemoteCursors';
@@ -345,6 +346,7 @@ export default function App() {
     const { view } = stateRef.current;
     return { x: -view.x / view.scale, y: -view.y / view.scale, w: screenW / view.scale, h: screenH / view.scale };
   }, [viewport]);
+  const presentation = usePresentation(state, visibleRect, () => dispatch({ type: 'MSG', msg: '発表する図がありません' }));
   /** Where to put something inserted without pointing at a spot: undefined (the reducer's own
    * default, the last place clicked) if that's on screen, else the middle of the screen. In
    * vim mode it's always the cursor, which is drawn and deliberately placed. */
@@ -1681,6 +1683,7 @@ export default function App() {
         onCopyPng={() => void doCopyPng()}
         onImportImage={() => void importImage()}
         onShare={() => void doShare()}
+        onPresent={presentation.start}
         theme={theme}
         onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
         recentFiles={isDesktop ? recentFiles : []}
@@ -1736,7 +1739,8 @@ export default function App() {
           <Canvas state={state} dispatch={dispatch} svgRef={canvasRef} />
           <RemoteCursors cursors={peerCursors} view={state.view} />
           <SelectionBar state={state} dispatch={dispatch} />
-          <TextEditOverlay state={state} dispatch={dispatch} onFlowKey={moveOrGrow} />
+          {/* Holds the keyboard focus while an item is selected, so it steps aside. */}
+          {!presentation.presenting && <TextEditOverlay state={state} dispatch={dispatch} onFlowKey={moveOrGrow} />}
           <ContextMenu state={state} dispatch={dispatch} onInsertImage={(at) => void importImage(at)} />
         </div>
       </div>
@@ -1754,6 +1758,7 @@ export default function App() {
         viewportCenter={viewportCenter}
       />
       {state.showHelp && <HelpOverlay dispatch={dispatch} />}
+      {presentation.view}
       {collabPrompt && (
         <CollabDialog
           // Start and join dialogs disagree about whether a password is optional, so a

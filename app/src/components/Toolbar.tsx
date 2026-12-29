@@ -192,6 +192,7 @@ export function Toolbar({
   onCopyPng,
   onImportImage,
   onShare,
+  onPresent,
   theme,
   onToggleTheme,
   recentFiles,
@@ -217,6 +218,7 @@ export function Toolbar({
   onCopyPng: () => void;
   onImportImage: () => void;
   onShare: () => void;
+  onPresent: () => void;
   theme: ExportTheme;
   onToggleTheme: () => void;
   recentFiles: RecentFile[];
@@ -325,6 +327,14 @@ export function Toolbar({
       >
         <PngCopyIcon />
         <span>PNG</span>
+      </button>
+      <button
+        className="icon-btn"
+        onClick={onPresent}
+        title="発表 (Ctrl+Enter) — フレームを1枚ずつ全画面で見せる。フレームを選んでいればそこから"
+        aria-label="発表"
+      >
+        ▶
       </button>
       <span className="spacer" />
       <button
