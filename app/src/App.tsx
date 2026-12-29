@@ -53,7 +53,7 @@ import { emptyDoc, GRID } from './model/types';
 import { copySvgAsPng } from './pngClipboard';
 import { decodeShareDoc, encodeShareDoc, fromCompactDoc, SHARE_URL_WARN_CHARS, toCompactDoc } from './share';
 import type { CompactDoc } from './share';
-import { IMAGE_MAX_DIM, initialState, isDirty, parseClipboard, reduce, serializeClipboard } from './state/reducer';
+import { IMAGE_MAX_DIM, initialState, isDirty, parseClipboard, reduce, serializeClipboard, TOOL_KEYS } from './state/reducer';
 import type { Action, EditorState } from './state/reducer';
 
 const AUTOSAVE_KEY = 'pochi.autosave';
@@ -212,13 +212,13 @@ function newerVersionWarning(parsed: { version?: unknown }): string | null {
     : null;
 }
 
-/** The `:optimize` recommendation for a document that was just loaded from outside, or '' when
+/** The `/optimize` recommendation for a document that was just loaded from outside, or '' when
  * nothing in it is worth re-encoding. Opening is only ever the *suggestion*: re-encoding is
  * lossy, so it stays something the user asks for (see doOptimize / heavyImageShapes). */
 function optimizeHint(doc: Doc): string {
   const { ids, bytes } = heavyImageShapes(doc);
   if (!ids.length) return '';
-  return `画像${ids.length}枚で${formatKb(bytes)} — :optimize で縮小できます`;
+  return `画像${ids.length}枚で${formatKb(bytes)} — /optimize で縮小できます`;
 }
 
 /** KB up to a megabyte, then MB — data URL lengths span both by a wide margin. */
@@ -261,24 +261,19 @@ function init(): EditorState {
   return initialState(doc, vim, fileName);
 }
 
-/** Optional export-theme argument of :svg / :png / :export — absent (undefined) means
+/** Optional export-theme argument of /svg / /png / /export — absent (undefined) means
  * "follow the app theme" (WYSIWYG); anything other than light/dark is a usage error (null). */
 function parseExportTheme(arg: string | undefined): ExportTheme | undefined | null {
   if (arg === undefined) return undefined;
   return arg === 'light' || arg === 'dark' ? arg : null;
 }
 
-/** Keys the vim layer owns in normal/transient modes (prevent browser defaults). */
+/** Keys the reducer acts on (prevent browser defaults). */
 const HANDLED = new Set([
-  'h', 'j', 'k', 'l', 'r', 'e', 'q', 'g', 'w', 'b', 'a', 'f', 't', 'i', 'v', 's', 'd', 'x', 'y', 'p', 'u', 'o',
-  'n', 'N', '.', 'm', "'",
-  'Enter', 'Escape', 'F2', '?',
-  'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Delete', 'Backspace',
-  '0', '1', '2', '3', '4', '5', '6', '7', '8', '9',
+  ...Object.values(TOOL_KEYS).flat(),
+  'f', '?', 'Enter', 'Escape', 'F2', 'Delete', 'Backspace',
+  'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown',
 ]);
-
-/** Keys that move the vim cursor step by step. */
-const CURSOR_KEYS = new Set(['h', 'j', 'k', 'l', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']);
 
 /** Keys on the way to typing a character that aren't one themselves. */
 const TEXT_LEAD_KEYS = new Set([
@@ -309,7 +304,7 @@ export default function App() {
 
   /* App-wide theme (editor UI + canvas), persisted like the vim toggle. Defaults to dark
    * (the historical look). Exports follow it for WYSIWYG — what you see on the canvas is
-   * what :svg / :png produce — unless an explicit `:svg dark` / `:png light` argument
+   * what /svg / /png produce — unless an explicit `/svg dark` / `/png light` argument
    * overrides it for that one export. The CSS lives in styles.css: the light values are
    * selected by the data-theme attribute stamped on <html> below. */
   const [theme, setTheme] = useState<ExportTheme>(() => {
@@ -348,15 +343,29 @@ export default function App() {
   }, [viewport]);
   const presentation = usePresentation(state, visibleRect, () => dispatch({ type: 'MSG', msg: '発表する図がありません' }));
   /** Where to put something inserted without pointing at a spot: undefined (the reducer's own
-   * default, the last place clicked) if that's on screen, else the middle of the screen. In
-   * vim mode it's always the cursor, which is drawn and deliberately placed. */
+   * default, the last place clicked) if that's on screen, else the middle of the screen. */
   const insertPoint = useCallback((): Pt | undefined => {
     const s = stateRef.current;
     const v = visibleRect();
     const { x, y } = s.cursor;
-    if (s.vim || (x >= v.x && x <= v.x + v.w && y >= v.y && y <= v.y + v.h)) return undefined;
+    if (x >= v.x && x <= v.x + v.w && y >= v.y && y <= v.y + v.h) return undefined;
     return { x: v.x + v.w / 2, y: v.y + v.h / 2 };
   }, [visibleRect]);
+  /* Where the pointer was last seen, for `.`. */
+  const pointerRef = useRef<Pt | null>(null);
+  useEffect(() => {
+    const move = (e: MouseEvent) => (pointerRef.current = { x: e.clientX, y: e.clientY });
+    window.addEventListener('mousemove', move);
+    return () => window.removeEventListener('mousemove', move);
+  }, []);
+  /** The point on the canvas under the pointer; off the canvas, wherever else is good. */
+  const pointerOnCanvas = useCallback((): Pt | undefined => {
+    const r = canvasRef.current?.getBoundingClientRect();
+    const p = pointerRef.current;
+    if (!r || !p || p.x < r.left || p.x > r.right || p.y < r.top || p.y > r.bottom) return insertPoint();
+    const { view } = stateRef.current;
+    return { x: (p.x - r.left - view.x) / view.scale, y: (p.y - r.top - view.y) / view.scale };
+  }, [insertPoint]);
   /** `dispatch` for the insert sidebars: a card that was clicked rather than dragged names no
    * place, so it gets one that can be seen. */
   const insertDispatch = useCallback(
@@ -450,7 +459,7 @@ export default function App() {
       quotaWarnedRef.current = true;
       dispatch({
         type: 'MSG',
-        msg: 'この図面を保存できません — ブラウザの保存容量が上限です。不要な図面を削除するか、:w で書き出してください',
+        msg: 'この図面を保存できません — ブラウザの保存容量が上限です。不要な図面を削除するか、/w で書き出してください',
       });
     }
     return false;
@@ -477,7 +486,7 @@ export default function App() {
     // document we just opened rather than the one we left.
     activeDocIdRef.current = entry.id;
     setDocIndex(library.readIndex());
-    // resetHistory: the document being left is still safe in the library, so `u` should undo
+    // resetHistory: the document being left is still safe in the library, so undo should work
     // within the newly-opened one instead of pulling the old one's contents into it.
     dispatch({ type: 'LOAD', doc, fileName: entry.name, resetHistory: true });
   }, []);
@@ -524,7 +533,7 @@ export default function App() {
     [flushActiveDoc, adoptDoc],
   );
 
-  /** Mirrors the open document's library name into the status bar (it's also what `:w`
+  /** Mirrors the open document's library name into the status bar (it's also what `/w`
    * names the download), for the operations that can change it. */
   const syncActiveName = useCallback((index: LibraryIndex) => {
     const entry = index.docs.find((e) => e.id === activeDocIdRef.current);
@@ -649,7 +658,7 @@ export default function App() {
   }, [activePanel, docIndex, state.doc]);
 
   /** New/Open/joining a collab room all replace the current doc wholesale - confirm first if
-   * there are changes since the last load/save, so a stray click/`:new`/`:o`/room link doesn't
+   * there are changes since the last load/save, so a stray click/`/new`/`/o`/room link doesn't
    * silently blow away work in progress. New/Open leave it undo-recoverable; joining a room
    * deliberately does not (see the COLLAB_DOC reducer case), so this confirm is the only
    * safety net there. */
@@ -777,7 +786,7 @@ export default function App() {
     [joinCollab, copyRoomUrl],
   );
 
-  /** Toolbar/`:collab` entry point: asks for the new room's password setting, or — when a
+  /** Toolbar/`/collab` entry point: asks for the new room's password setting, or — when a
    * room is already running — just re-copies its URL. */
   const startCollab = useCallback(async () => {
     const session = collabRef.current;
@@ -844,7 +853,7 @@ export default function App() {
   useEffect(() => {
     if (!state.clipboard) return;
     navigator.clipboard?.writeText?.(serializeClipboard(state.clipboard)).catch(() => {
-      /* no permission; internal paste (vim p / Ctrl+V) still works via state.clipboard */
+      /* no permission; internal paste (`.`) still works via state.clipboard */
     });
   }, [state.clipboard]);
 
@@ -966,7 +975,7 @@ export default function App() {
     const s = stateRef.current;
     const json = serializeDoc(s.doc);
     if (hostOwnsDoc) {
-      // The host owns the path (and any save-as/rename UI of its own), so `:w <name>` has
+      // The host owns the path (and any save-as/rename UI of its own), so `/w <name>` has
       // nowhere to go here — hand it the content and let it write.
       const ok = await hostSave(json);
       if (ok) dispatch({ type: 'SAVED', fileName: s.fileName ?? 'document' });
@@ -1117,7 +1126,7 @@ export default function App() {
   }, []);
 
   /** Copies the current selection (or, absent one, the whole doc) as a PNG to the OS
-   * clipboard, falling back to a download; reuses the :svg serializer for pixel parity. */
+   * clipboard, falling back to a download; reuses the /svg serializer for pixel parity. */
   const doCopyPng = useCallback(async (themeArg?: ExportTheme) => {
     const theme = themeArg ?? themeRef.current;
     const s = stateRef.current;
@@ -1204,10 +1213,10 @@ export default function App() {
     dispatch({ type: 'ADD_IMAGE', src: stored?.src ?? dataUrl, w, h, at: at ?? insertPoint() });
   }, [insertPoint]);
 
-  /* `:optimize` — re-encode the bitmaps a document already contains, for the images that
+  /* `/optimize` — re-encode the bitmaps a document already contains, for the images that
    * predate the insert-time re-encode above (an older file, an Excalidraw import, a share link
    * from someone else). Opening such a document only *suggests* this (see optimizeHint): the
-   * re-encode is lossy, so it stays an explicit request, and it lands as one undo step so `u`
+   * re-encode is lossy, so it stays an explicit request, and it lands as one undo step so Ctrl+Z
    * brings the originals back if the result isn't good enough.
    *
    * Every re-encodable image is offered, not just the ones over the hint's threshold, since
@@ -1246,7 +1255,7 @@ export default function App() {
     dispatch({
       type: 'OPTIMIZE_IMAGES',
       srcById,
-      msg: `画像${changed}枚を縮小: ${formatKb(before)} → ${formatKb(after)} (${saved}% 削減) — u で元に戻せます`,
+      msg: `画像${changed}枚を縮小: ${formatKb(before)} → ${formatKb(after)} (${saved}% 削減) — Ctrl+Z で元に戻せます`,
     });
   }, []);
 
@@ -1256,6 +1265,12 @@ export default function App() {
     await addImageFromDataUrl(picked.dataUrl, at);
   }, [addImageFromDataUrl]);
 
+  /** Goes to what was typed into the search prompt. */
+  const search = useCallback(() => {
+    dispatch({ type: 'SEARCH_CONFIRM' });
+    dispatch({ type: 'REVEAL_SELECTION', ...viewport() });
+  }, [viewport]);
+
   const [textBar, setTextBar] = useState<{ slash: boolean } | null>(null);
   const closeTextBar = useCallback(() => {
     setTextBar(null);
@@ -1263,7 +1278,7 @@ export default function App() {
     setTimeout(() => document.querySelector<HTMLTextAreaElement>('.canvas-wrap .text-edit')?.focus({ preventScroll: true }));
   }, []);
 
-  /** Every command there is, for the text bar's `/` and vim's `:` both. */
+  /** Every command there is, for the text bar's `/`. */
   const commands = useMemo((): Command[] => {
     const themes = ['light', 'dark'];
     /** Runs an export with its optional theme argument (see parseExportTheme). */
@@ -1282,6 +1297,19 @@ export default function App() {
         },
       },
       { names: ['fit'], desc: '全体を画面に収める', run: () => dispatch({ type: 'FIT', ...viewport() }) },
+      {
+        names: ['find'],
+        arg: '[文字]',
+        desc: '文字で図形や矢印を探す',
+        run: (words) => {
+          // Out of the bar, so that the prompt gets the keys.
+          if (!words.length) closeTextBar();
+          dispatch({ type: 'SEARCH_OPEN' });
+          if (!words.length) return;
+          dispatch({ type: 'SEARCH_SET', text: words.join(' ') });
+          search();
+        },
+      },
       { names: ['svg'], options: themes, desc: 'SVGで書き出す', run: ([theme]) => themed(theme, doExportSvg) },
       { names: ['png'], options: themes, desc: 'PNGでコピー(選択範囲、なければ全体)', run: ([theme]) => themed(theme, doCopyPng) },
       {
@@ -1324,7 +1352,7 @@ export default function App() {
       {
         names: ['vim'],
         options: ['on', 'off'],
-        desc: 'vimモードを切り替える',
+        desc: '文字を編集するときのVimキーを切り替える',
         run: ([to]) => dispatch({ type: 'SET_VIM', on: to ? to === 'on' : !stateRef.current.vim }),
       },
       {
@@ -1347,26 +1375,18 @@ export default function App() {
       },
       { names: ['q', 'quit'], desc: '終了', run: () => window.close() },
     ];
-  }, [save, open, requestNew, doExportSvg, doExportExcalidraw, doCopyPng, doCopyText, doShare, doOptimize, startCollab, leaveCollab, closeTextBar, viewport]);
+  }, [save, open, requestNew, doExportSvg, doExportExcalidraw, doCopyPng, doCopyText, doShare, doOptimize, startCollab, leaveCollab, closeTextBar, search, viewport]);
 
   const runLine = useCallback(
-    async (raw: string, prefix: string) => {
+    async (raw: string) => {
       const [name, ...args] = raw.trim().split(/\s+/);
       if (!name) return;
       const command = findCommand(commands, name);
       if (!command) dispatch({ type: 'MSG', msg: `unknown command: ${name}` });
-      else if ((await command.run(args)) === false) dispatch({ type: 'MSG', msg: usage(command, prefix) });
+      else if ((await command.run(args)) === false) dispatch({ type: 'MSG', msg: usage(command) });
     },
     [commands],
   );
-  const runCommand = useCallback(
-    (raw: string) => {
-      dispatch({ type: 'CMD_CLOSE' });
-      void runLine(raw, ':');
-    },
-    [runLine],
-  );
-
   const drawText = useCallback(
     (text: string): boolean => {
       const graph = parseDiagram(text);
@@ -1393,7 +1413,7 @@ export default function App() {
       }
       const v = visibleRect();
       dispatch({ type: 'STEP_SIDE', side, middle: { x: v.x + v.w / 2, y: v.y + v.h / 2 } });
-      dispatch({ type: 'CENTER', ...viewport(), onlyIfOffscreen: true });
+      dispatch({ type: 'CENTER', ...viewport() });
     },
     [viewport, visibleRect],
   );
@@ -1404,7 +1424,7 @@ export default function App() {
       if (e.isComposing) return;
       const s = stateRef.current;
       if (isTextEntry(e.target)) return;
-      if (s.mode === 'insert' || s.mode === 'command' || s.mode === 'search') return;
+      if (s.mode === 'insert' || s.mode === 'search') return;
       if (s.contextMenu) {
         // Typing over the shape picker writes a text box there (see TextEditOverlay), so what
         // leads up to a character — Shift, switching the IME on, the IME's own keydown, which
@@ -1418,7 +1438,7 @@ export default function App() {
         dispatch({ type: 'CONTEXT_MENU_CLOSE' });
         if (e.key === 'Escape') return;
       }
-      // One item selected (vim off): characters are its text, not shortcuts. Left alone here,
+      // One item selected: characters are its text, not shortcuts. Left alone here,
       // they land in the armed editor, which takes it from there (see TextEditOverlay).
       if (isArmedEditor(e.target) && e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) return;
       // HINT mode needs the full alphabet for two-letter labels, not just the
@@ -1428,33 +1448,10 @@ export default function App() {
         if (e.key === 'Escape' || /^[a-zA-Z]$/.test(e.key)) {
           e.preventDefault();
           dispatch({ type: 'KEY', key: e.key, ctrl: false, shift: e.shiftKey });
+          if (e.key !== 'Escape') dispatch({ type: 'REVEAL_SELECTION', ...viewport() });
         }
         return;
       }
-      // A pending `m`/`'` sequence (awaiting the mark letter) needs to see any key, not just
-      // the fixed HANDLED set, so a stray non-letter key can reach the reducer and silently
-      // cancel it (mirrors the HINT-mode bypass above). A successful `'{letter}` jump has no
-      // view-follow of its own (plain cursor movement doesn't pan/center the view either — see
-      // the `z` handler below), so it would leave the cursor off-screen on a large canvas; we
-      // re-center on it explicitly, the same way `z` does, right after the jump lands.
-      if (s.mode === 'normal' && s.pending) {
-        if (e.ctrlKey || e.altKey || e.metaKey) {
-          // A modifier combo means the user abandoned the mark sequence: cancel the
-          // pending state (silent Esc-equivalent in the reducer) and fall through so
-          // the combo still takes its normal path below (Ctrl+S must still save, etc.)
-          // rather than leaving `pending` dangling for the next plain keypress.
-          dispatch({ type: 'KEY', key: 'Escape', ctrl: false });
-        } else {
-          e.preventDefault();
-          const willJump = s.pending === 'mark-jump' && /^[a-z]$/.test(e.key) && !!s.marks[e.key];
-          dispatch({ type: 'KEY', key: e.key, ctrl: false, shift: e.shiftKey });
-          if (willJump) {
-            dispatch({ type: 'CENTER', ...viewport() });
-          }
-          return;
-        }
-      }
-
       // Ahead of everything that lets Alt combinations go by. The armed editor has the focus while
       // a shape is selected, and this has to work from there.
       const flow = flowKey(e);
@@ -1528,20 +1525,20 @@ export default function App() {
         dispatch({ type: 'TOGGLE_HELP' });
         return;
       }
-      if (s.vim && e.key === ':' && s.mode === 'normal') {
+      if ((e.key === '/' || e.key === '／') && s.mode === 'normal' && !e.ctrlKey && !e.altKey && !e.metaKey) {
         e.preventDefault();
-        dispatch({ type: 'CMD_OPEN' });
+        setTextBar({ slash: true });
         return;
       }
-      if (s.vim && e.key === '/' && s.mode === 'normal') {
+      if (e.ctrlKey && e.key === 'f' && s.mode === 'normal') {
         e.preventDefault();
         dispatch({ type: 'SEARCH_OPEN' });
         return;
       }
-      // Vim's own `/` is a label search; without it, `/` starts a command.
-      if (!s.vim && s.mode === 'normal' && (e.key === '/' || e.key === '／') && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      if (e.key === 'F3' && s.mode === 'normal') {
         e.preventDefault();
-        setTextBar({ slash: true });
+        dispatch({ type: 'SEARCH_STEP', dir: e.shiftKey ? -1 : 1 });
+        dispatch({ type: 'REVEAL_SELECTION', ...viewport() });
         return;
       }
       if (e.ctrlKey && e.key === 'k' && s.mode === 'normal') {
@@ -1554,8 +1551,8 @@ export default function App() {
         dispatch({ type: 'RESET_ZOOM', center: viewportCenter() });
         return;
       }
-      // Arrows move the selection; with none, they move the canvas (vim's own cursor aside).
-      if (!s.vim && s.mode === 'normal' && !s.selectedIds.length && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      // Arrows move the selection; with none, they move the canvas 
+      if (s.mode === 'normal' && !s.selectedIds.length && !e.ctrlKey && !e.altKey && !e.metaKey) {
         const step = e.shiftKey ? 240 : 60;
         const [dx, dy] =
           { ArrowLeft: [step, 0], ArrowRight: [-step, 0], ArrowUp: [0, step], ArrowDown: [0, -step] }[e.key] ?? [0, 0];
@@ -1570,38 +1567,34 @@ export default function App() {
         dispatch({ type: 'ZOOM', factor: e.key === '-' ? 1 / 1.2 : 1.2, center: viewportCenter() });
         return;
       }
-      if (s.vim && e.key === 'z' && s.mode === 'normal' && !e.ctrlKey) {
-        e.preventDefault();
-        dispatch({ type: 'CENTER', ...viewport() });
-        return;
-      }
       if (e.ctrlKey && (e.key === 'r' || e.key === 'z' || e.key === 'y')) {
         e.preventDefault();
         dispatch({ type: 'KEY', key: e.key, ctrl: true });
         return;
       }
       if (e.ctrlKey || e.altKey || e.metaKey) return;
-      // `w`/`b` is a long-range jump by design — it can walk the cursor to a shape well outside
-      // the viewport, and plain cursor movement doesn't pan the view (see the `z` handler above),
-      // so follow it the way `'{mark}` does. Only when the landing spot is actually off-screen,
-      // though: stepping between two shapes sitting side by side must not yank the canvas.
-      if (s.vim && s.mode === 'normal' && (e.key === 'w' || e.key === 'b')) {
+      if (e.key === '.' && s.mode === 'normal') {
         e.preventDefault();
-        dispatch({ type: 'KEY', key: e.key, ctrl: false, shift: e.shiftKey });
-        dispatch({ type: 'CENTER', ...viewport(), onlyIfOffscreen: true });
+        dispatch({ type: 'REPEAT', at: pointerOnCanvas() });
+        return;
+      }
+      // On through the shapes. Only from a selection, and not from a button or field: otherwise
+      // Tab goes on moving the focus around the page.
+      if (e.key === 'Tab' && s.mode === 'normal' && s.selectedIds.length && !s.showHelp) {
+        if (e.target !== document.body && !isArmedEditor(e.target)) return;
+        e.preventDefault();
+        dispatch({ type: 'KEY', key: 'Tab', ctrl: false, shift: e.shiftKey });
+        dispatch({ type: 'REVEAL_SELECTION', ...viewport() });
         return;
       }
       if (HANDLED.has(e.key)) {
         e.preventDefault();
         dispatch({ type: 'KEY', key: e.key, ctrl: false, shift: e.shiftKey });
-        if (s.vim && CURSOR_KEYS.has(e.key) && s.mode !== 'resize') {
-          dispatch({ type: 'REVEAL_CURSOR', ...viewport() });
-        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [save, open, doCopyPng, moveOrGrow, viewport, viewportCenter]);
+  }, [save, open, doCopyPng, moveOrGrow, pointerOnCanvas, viewport, viewportCenter]);
 
   /* Bring what's being written into view: clicking onward with the connect dots, or Tab-ing
    * through a frame, soon runs past the edge of the screen. Slides just far enough, and only
@@ -1749,13 +1742,13 @@ export default function App() {
         vim={state.vim}
         commands={commands}
         onDraw={drawText}
-        onCommand={(line) => void runLine(line, '/')}
+        onCommand={(line) => void runLine(line)}
         onClose={closeTextBar}
       />
       <StatusBar
         state={state}
         dispatch={dispatch}
-        runCommand={runCommand}
+        onSearch={search}
         viewportCenter={viewportCenter}
       />
       {state.showHelp && <HelpOverlay dispatch={dispatch} />}

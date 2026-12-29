@@ -47,7 +47,7 @@ export const STORAGE_BUDGET_BYTES = 5 * 1024 * 1024;
 
 const DEFAULT_NAME = '無題';
 
-/** One document in the library. The name is the user-visible title (also what a `:w`
+/** One document in the library. The name is the user-visible title (also what a `/w`
  * download is named); the id is what the slot key is built from and never changes. */
 export interface LibraryEntry {
   id: string;

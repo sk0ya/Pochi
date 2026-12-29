@@ -6,12 +6,13 @@ import type { Action, EditorState } from '../state/reducer';
 export function StatusBar({
   state,
   dispatch,
-  runCommand,
+  onSearch,
   viewportCenter,
 }: {
   state: EditorState;
   dispatch: Dispatch<Action>;
-  runCommand: (cmd: string) => void;
+  /** Goes to the match nearest the last place clicked. */
+  onSearch: () => void;
   /** Centre of the canvas in its own coordinates — the anchor the zoom reset holds still (see
    * the comment on `viewport` in App.tsx for why the window's centre is the wrong point). */
   viewportCenter: () => { x: number; y: number };
@@ -19,39 +20,13 @@ export function StatusBar({
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (state.mode === 'command' || state.mode === 'search') inputRef.current?.focus();
+    if (state.mode === 'search') inputRef.current?.focus();
   }, [state.mode]);
-
-  if (state.mode === 'command') {
-    return (
-      <div className="statusbar">
-        <span className="cmd-colon">:</span>
-        <input
-          ref={inputRef}
-          className="cmd-input"
-          value={state.cmd}
-          onChange={(e) => dispatch({ type: 'CMD_SET', text: e.target.value })}
-          onKeyDown={(e) => {
-            if (e.nativeEvent.isComposing) return;
-            if (e.key === 'Enter') {
-              e.preventDefault();
-              runCommand(state.cmd);
-            } else if (e.key === 'Escape') {
-              e.preventDefault();
-              dispatch({ type: 'CMD_CLOSE' });
-            }
-            e.stopPropagation();
-          }}
-          spellCheck={false}
-        />
-      </div>
-    );
-  }
 
   if (state.mode === 'search') {
     return (
       <div className="statusbar">
-        <span className="cmd-colon">/</span>
+        <span className="cmd-colon">検索</span>
         <input
           ref={inputRef}
           className="cmd-input"
@@ -61,7 +36,7 @@ export function StatusBar({
             if (e.nativeEvent.isComposing) return;
             if (e.key === 'Enter') {
               e.preventDefault();
-              dispatch({ type: 'SEARCH_CONFIRM' });
+              onSearch();
             } else if (e.key === 'Escape') {
               e.preventDefault();
               dispatch({ type: 'SEARCH_CLOSE' });
@@ -74,19 +49,8 @@ export function StatusBar({
     );
   }
 
-  // Selection lives above modes: a non-empty selection in normal mode reads as VISUAL.
-  const visual = state.mode === 'normal' && state.selectedIds.length > 0;
-  const modeKey = !state.vim ? 'plain' : visual ? 'visual' : state.mode;
-  const modeLabel = state.vim
-    ? visual
-      ? `VISUAL${state.selectedIds.length > 1 ? ` (${state.selectedIds.length})` : ''}`
-      : state.mode.toUpperCase()
-    : 'MOUSE';
   return (
     <div className="statusbar">
-      <span className={`mode mode-${modeKey}`}>{modeLabel}</span>
-      {state.count && <span className="count">{state.count}</span>}
-      {state.pending && <span className="count">{state.pending === 'mark-set' ? 'm' : "'"}</span>}
       <span className="msg">{state.msg}</span>
       <span className="spacer" />
       <span className="meta">{state.fileName ?? '[No Name]'}</span>

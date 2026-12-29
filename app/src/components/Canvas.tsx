@@ -20,7 +20,6 @@ import {
   freedrawPathD,
   isSelfLoop,
   resolveEndpoint,
-  shapeAt,
   shapeLabelPosition,
   shapeLabelLayout,
   triangleVertices,
@@ -520,8 +519,6 @@ const CONNECT_DOT_OFFSET = 18;
  * it, so the pointer can travel from the shape out to the connect dots
  * without the hover state dropping in between. Reaches the far side of the dots' own hit area. */
 const HOVER_MARGIN = 28;
-/** Half-length of the vim cursor's crosshair arms. */
-const CURSOR_ARM = 7;
 
 /* Double-click is recognised from our own two consecutive clicks, not from the DOM's
  * `dblclick` event alone — that event doesn't reliably arrive. The canvas re-renders on the
@@ -679,8 +676,7 @@ function endpointHandle(handle: string, p: Pt, fixed: boolean, inv: number) {
   );
 }
 
-/** `f` hint-jump badge background/text: reuses the vim-cursor amber so a hint label reads as
- * "a keyboard-reachable cursor target," with a contrasting text color computed the same way
+/** `f` hint-jump badge background/text: amber, with a contrasting text color computed the same way
  * flat-filled shape labels are. */
 const HINT_BADGE_BG = 'var(--cursor)';
 const HINT_BADGE_TEXT = readableTextColor('#ffb454');
@@ -836,7 +832,7 @@ export function Canvas({
   // for the menu.
   const swallowMenu = useRef(false);
 
-  const { doc, view, cursor, mode, vim } = state;
+  const { doc, view, cursor, mode } = state;
   /** World units per screen pixel — the factor that keeps handles and hit areas a constant
    * on-screen size inside the world-space `<g scale(view.scale)>`. */
   const inv = 1 / view.scale;
@@ -935,11 +931,6 @@ export function Canvas({
   const hitId = (target: EventTarget | null): string | undefined =>
     (target as Element | null)?.closest?.('[data-id]')?.getAttribute('data-id') ?? undefined;
 
-  const hotShape =
-    vim && mode === 'normal' ? shapeAt(doc, cursor) : undefined;
-  const hotConn =
-    vim && mode === 'normal' && !hotShape ? connectorAt(doc, cursor) : undefined;
-
   const selectedShapeIds = state.selectedIds.filter((id) => findShape(doc, id));
   const selectedBox = selectedShapeIds.length ? bboxOf(doc, selectedShapeIds) : null;
   const enteredBox = state.enteredGroup ? bboxOf(doc, groupMembers(doc, state.enteredGroup)) : null;
@@ -1015,7 +1006,7 @@ export function Canvas({
       return;
     }
     if (e.button !== 0) return;
-    // Keyboard-initiated draw/arrow pending: mouseup confirms, no drag here.
+    // One still being drawn, its release having gone astray: this press's own release ends it.
     if (mode === 'draw' || mode === 'arrow') return;
     const extend = e.shiftKey || e.ctrlKey;
     const id = hitId(e.target);
@@ -1623,7 +1614,7 @@ export function Canvas({
     const labelPos = connectorLabelPos(doc, c);
     const elbowHandle = connectorElbowHandle(doc, c);
     const selected = state.selectedIds.includes(c.id);
-    const hot = hotConn?.id === c.id || sweeping.has(c.id);
+    const hot = sweeping.has(c.id);
     // The connector's own color always stays visible; selection/hot is a
     // translucent halo drawn underneath instead of overriding the color
     // (otherwise the color you just picked is hidden while still selected).
@@ -1746,17 +1737,16 @@ export function Canvas({
   return (
     <>
     {/* Both lines have to describe what actually happens: a double-click on empty canvas
-        creates a *text box* (DBL_CLICK → startTextInsert), not a rect, and the vim keys are only
-        offered while vim mode is on. */}
+        creates a *text box* (DBL_CLICK → startTextInsert), not a rect. */}
     {isEmpty && mode === 'normal' && (
       <div className="canvas-hint">
         クリックで図形、ダブルクリックでテキスト
         <br />
         画面を動かすにはホイールか Space+ドラッグ
         <br />
-        {vim ? 'r 四角 / e 楕円 / a 矢印 / t テキスト' : '図形の縁の緑の点から、次の図形や矢印へ'}
+        図形の縁の緑の点から、次の図形や矢印へ
         <br />
-        {vim ? 'Ctrl+K' : '/'} で文字から描く(受付 -&gt; 審査 -&gt; 承認)
+        / で文字から描く(受付 -&gt; 審査 -&gt; 承認)
       </div>
     )}
     <svg
@@ -1821,7 +1811,7 @@ export function Canvas({
             s={s}
             editing={mode === 'insert' && state.editingId === s.id}
             selected={state.selectedIds.includes(s.id)}
-            hot={hotShape?.id === s.id || sweeping.has(s.id)}
+            hot={sweeping.has(s.id)}
             tool={state.tool}
             inv={inv}
           />
@@ -1943,26 +1933,6 @@ export function Canvas({
             strokeLinejoin="round"
             style={{ pointerEvents: 'none' }}
           />
-        )}
-        {vim && mode !== 'insert' && (
-          <g style={{ pointerEvents: 'none' }}>
-            <line
-              x1={cursor.x - CURSOR_ARM * inv}
-              y1={cursor.y}
-              x2={cursor.x + CURSOR_ARM * inv}
-              y2={cursor.y}
-              stroke="var(--cursor)"
-              strokeWidth={2 * inv}
-            />
-            <line
-              x1={cursor.x}
-              y1={cursor.y - CURSOR_ARM * inv}
-              x2={cursor.x}
-              y2={cursor.y + CURSOR_ARM * inv}
-              stroke="var(--cursor)"
-              strokeWidth={2 * inv}
-            />
-          </g>
         )}
       </g>
     </svg>

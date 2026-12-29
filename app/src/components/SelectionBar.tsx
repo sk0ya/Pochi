@@ -27,7 +27,6 @@ export function SelectionBar({ state, dispatch }: { state: EditorState; dispatch
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
   const { doc, view, selectedIds: ids } = state;
   const visible =
-    !state.vim &&
     state.mode === 'normal' &&
     ids.length > 0 &&
     !state.base &&

@@ -1,5 +1,5 @@
 /**
- * Codec for the `:share` command: Doc -> deflate-compressed, base64url-encoded payload
+ * Codec for the `/share` command: Doc -> deflate-compressed, base64url-encoded payload
  * embeddable in a URL fragment (`#d=<payload>`), and back.
  *
  * Before compression, the Doc is transformed into a compact wire format (see
@@ -78,7 +78,7 @@ const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
 /** URLs beyond roughly this many payload chars are fragile in some contexts (chat apps,
- * older browsers, some proxies); `:share` still copies but warns past this point. */
+ * older browsers, some proxies); `/share` still copies but warns past this point. */
 export const SHARE_URL_WARN_CHARS = 8000;
 
 /** Assigns each distinct id (shape id, connector id, or groupId) a short sequential

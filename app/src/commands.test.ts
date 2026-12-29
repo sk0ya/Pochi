@@ -11,10 +11,10 @@ const table: Command[] = [
 ];
 
 describe('commands', () => {
-  it('finds by any name and prints usage for the prefix used', () => {
+  it('finds by any name and prints usage', () => {
     expect(findCommand(table, 'write')).toBe(table[0]);
     expect(findCommand(table, 'nope')).toBeUndefined();
-    expect(usage(table[3], '/')).toBe('usage: /svg [light|dark]');
+    expect(usage(table[3])).toBe('usage: /svg [light|dark]');
   });
 
   it('tells a command from a diagram', () => {

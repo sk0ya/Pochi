@@ -29,7 +29,7 @@ const CONNECTOR_BOX_H = 40;
 
 /** Textarea floated over the shape being edited (insert mode).
  *
- * With vim mode off it is also there — focused but invisible — whenever exactly one item is
+ * It is also there — focused but invisible — whenever exactly one item is
  * selected, so that simply starting to type writes into it. It has to be the *same* element
  * before and after that first keystroke: an IME starts composing in whatever has the focus, and
  * swapping in an editor at that point would lose the first character of anything typed in
@@ -54,7 +54,7 @@ export function TextEditOverlay({
   // having finished a label, the next letter is a shortcut (R for another box), not more text.
   const [finishedId, setFinishedId] = useState<string | null>(null);
   const only = state.selectedIds.length === 1 ? state.selectedIds[0] : null;
-  const canArm = !state.vim && state.mode === 'normal' && !state.showHelp;
+  const canArm = state.mode === 'normal' && !state.showHelp;
   const picker = canArm && state.contextMenu?.picker && !state.contextMenu.link ? state.contextMenu : null;
   const armedId = canArm && !picker && only !== finishedId ? only : null;
   const id = editing ? state.editingId : armedId;

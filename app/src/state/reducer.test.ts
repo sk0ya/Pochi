@@ -40,21 +40,22 @@ const frame = (id: string, x: number, y: number, w = GRID * 8, h = GRID * 8): Sh
 
 const labelCenterOf = labelCenter;
 
-/** Fresh vim-mode state (HINT is a vim-only feature) with `doc` loaded and the
- * cursor at the default `initialState` position. */
-function vimState(doc: Doc): EditorState {
-  return initialState(doc, true);
+/** Fresh state with `doc` loaded and the cursor at its default position. */
+function fresh(doc: Doc): EditorState {
+  return initialState(doc, false);
 }
 
 const key = (state: EditorState, k: string): EditorState => reduce(state, { type: 'KEY', key: k, ctrl: false });
 const type = (state: EditorState, s: string): EditorState => [...s].reduce(key, state);
+const tab = (state: EditorState, shift = false): EditorState =>
+  reduce(state, { type: 'KEY', key: 'Tab', ctrl: false, shift });
 
 describe('HINT mode: entering', () => {
   it('f enters HINT mode and assigns a label to every shape, nearest to cursor first', () => {
     const cursor = initialState(null, true).cursor;
     const near = rect('near', cursor.x, cursor.y);
     const far = rect('far', cursor.x + GRID * 100, cursor.y + GRID * 100);
-    const state = key(vimState({ shapes: [far, near], connectors: [] }), 'f');
+    const state = key(fresh({ shapes: [far, near], connectors: [] }), 'f');
     expect(state.mode).toBe('hint');
     expect(state.hint).not.toBeNull();
     expect(state.hint!.typed).toBe('');
@@ -65,7 +66,7 @@ describe('HINT mode: entering', () => {
   });
 
   it('does nothing (no shapes) when the doc is empty', () => {
-    const state = key(vimState({ shapes: [], connectors: [] }), 'f');
+    const state = key(fresh({ shapes: [], connectors: [] }), 'f');
     expect(state.mode).toBe('normal');
     expect(state.hint).toBeNull();
   });
@@ -76,7 +77,7 @@ describe('HINT mode: entering', () => {
       shapes: [s],
       connectors: [{ id: 'c1', from: { x: 0, y: 0 }, to: { x: 100, y: 100 }, label: '' }],
     };
-    const state = key(vimState(doc), 'f');
+    const state = key(fresh(doc), 'f');
     expect(state.hint!.entries).toHaveLength(1);
     expect(state.hint!.entries[0].id).toBe('s1');
   });
@@ -85,7 +86,7 @@ describe('HINT mode: entering', () => {
 describe('HINT mode: label assignment', () => {
   it('assigns single-letter labels for up to 26 shapes', () => {
     const shapes = Array.from({ length: 26 }, (_, i) => rect(`s${i}`, i * GRID * 10, 0));
-    const state = key(vimState({ shapes, connectors: [] }), 'f');
+    const state = key(fresh({ shapes, connectors: [] }), 'f');
     const labels = state.hint!.entries.map((e) => e.label);
     expect(labels).toHaveLength(26);
     expect(labels.every((l) => l.length === 1)).toBe(true);
@@ -94,7 +95,7 @@ describe('HINT mode: label assignment', () => {
 
   it('clamps to 676 labeled shapes beyond capacity, with every label defined', () => {
     const shapes = Array.from({ length: 700 }, (_, i) => rect(`s${i}`, (i % 50) * GRID * 10, Math.floor(i / 50) * GRID * 10));
-    const state = key(vimState({ shapes, connectors: [] }), 'f');
+    const state = key(fresh({ shapes, connectors: [] }), 'f');
     const entries = state.hint!.entries;
     expect(entries).toHaveLength(676); // 26 * 26; the farthest shapes get no hint
     expect(entries.every((e) => typeof e.label === 'string' && e.label.length >= 1)).toBe(true);
@@ -103,7 +104,7 @@ describe('HINT mode: label assignment', () => {
 
   it('falls back to two-letter labels beyond 26 shapes, with no label a prefix of another', () => {
     const shapes = Array.from({ length: 30 }, (_, i) => rect(`s${i}`, i * GRID * 10, 0));
-    const state = key(vimState({ shapes, connectors: [] }), 'f');
+    const state = key(fresh({ shapes, connectors: [] }), 'f');
     const labels = state.hint!.entries.map((e) => e.label);
     expect(labels).toHaveLength(30);
     expect(new Set(labels).size).toBe(30); // all unique
@@ -122,7 +123,7 @@ describe('HINT mode: label assignment', () => {
 describe('HINT mode: narrowing and jump', () => {
   it('narrows to labels starting with the first typed key of a two-letter hint', () => {
     const shapes = Array.from({ length: 30 }, (_, i) => rect(`s${i}`, i * GRID * 10, 0));
-    const state = key(vimState({ shapes, connectors: [] }), 'f');
+    const state = key(fresh({ shapes, connectors: [] }), 'f');
     const twoLetter = state.hint!.entries.find((e) => e.label.length === 2)!;
     const prefixKey = twoLetter.label[0];
     const narrowed = key(state, prefixKey);
@@ -137,7 +138,7 @@ describe('HINT mode: narrowing and jump', () => {
 
   it('typing a full single-letter label jumps the cursor to the shape center and selects it (same as Enter)', () => {
     const s = rect('s1', GRID * 20, GRID * 20);
-    const state = key(vimState({ shapes: [s], connectors: [] }), 'f');
+    const state = key(fresh({ shapes: [s], connectors: [] }), 'f');
     const label = state.hint!.entries[0].label;
     const jumped = type(state, label);
     expect(jumped.mode).toBe('normal');
@@ -148,7 +149,7 @@ describe('HINT mode: narrowing and jump', () => {
 
   it('typing a full two-letter label jumps to that shape', () => {
     const shapes = Array.from({ length: 30 }, (_, i) => rect(`s${i}`, i * GRID * 10, 0));
-    const state = key(vimState({ shapes, connectors: [] }), 'f');
+    const state = key(fresh({ shapes, connectors: [] }), 'f');
     const target = state.hint!.entries.find((e) => e.label.length === 2)!;
     const jumped = type(state, target.label);
     expect(jumped.mode).toBe('normal');
@@ -160,7 +161,7 @@ describe('HINT mode: narrowing and jump', () => {
   it('snaps the jump cursor to the grid for an odd-width shape', () => {
     // w = GRID*3 puts the center at x + 1.5*GRID, off the grid; the jump must snap it.
     const s = rect('s1', GRID * 20, GRID * 20, GRID * 3, GRID * 3);
-    const state = key(vimState({ shapes: [s], connectors: [] }), 'f');
+    const state = key(fresh({ shapes: [s], connectors: [] }), 'f');
     const jumped = type(state, state.hint!.entries[0].label);
     expect(jumped.cursor.x % GRID).toBe(0);
     expect(jumped.cursor.y % GRID).toBe(0);
@@ -170,7 +171,7 @@ describe('HINT mode: narrowing and jump', () => {
   it('expands the selection to the whole group, like a click would', () => {
     const a = { ...rect('a', 0, 0), groupId: 'g1' };
     const b = { ...rect('b', GRID * 10, 0), groupId: 'g1' };
-    const state = key(vimState({ shapes: [a, b], connectors: [] }), 'f');
+    const state = key(fresh({ shapes: [a, b], connectors: [] }), 'f');
     const target = state.hint!.entries.find((e) => e.id === 'b')!;
     const jumped = type(state, target.label);
     expect(jumped.selectedIds).toEqual(['a', 'b']);
@@ -179,141 +180,79 @@ describe('HINT mode: narrowing and jump', () => {
   });
 });
 
-describe('w / b: jump between shapes in reading order', () => {
-  // Three shapes below/right of the default cursor ({GRID*10, GRID*10}): s1 and s2 share a
-  // row (top→bottom, left→right reading order gives s1, s2, s3).
+describe('Tab / Shift+Tab: from shape to shape in reading order', () => {
+  // s1 and s2 share a row, s3 is below: that's the reading order.
   const s1 = rect('s1', GRID * 20, GRID * 20);
   const s2 = rect('s2', GRID * 40, GRID * 20);
   const s3 = rect('s3', GRID * 20, GRID * 40);
   const doc: Doc = { shapes: [s3, s1, s2], connectors: [] }; // unsorted on purpose
+  const from = (d: Doc, ...selectedIds: string[]): EditorState => ({ ...fresh(d), selectedIds });
+  /** What's selected after each of `n` presses. */
+  const walk = (st: EditorState, n: number, back = false): string[][] => {
+    const seen: string[][] = [];
+    for (let i = 0; i < n; i++) seen.push((st = tab(st, back)).selectedIds);
+    return seen;
+  };
 
-  it('w from an empty spot jumps to the first shape in reading order and selects it', () => {
-    const state = key(vimState(doc), 'w');
-    expect(state.selectedIds).toEqual(['s1']);
-    expect(state.cursor).toEqual(labelCenterOf(s1));
+  it('walks on, back, and stops at either end', () => {
+    expect(walk(from(doc, 's1'), 2)).toEqual([['s2'], ['s3']]);
+    expect(walk(from(doc, 's3'), 2, true)).toEqual([['s2'], ['s1']]);
+    expect(tab(from(doc, 's1')).cursor).toEqual(labelCenterOf(s2));
+    const end = tab(from(doc, 's3'));
+    expect([end.selectedIds, end.msg]).toEqual([['s3'], '次の図形はありません']);
+    const start = tab(from(doc, 's1'), true);
+    expect([start.selectedIds, start.msg]).toEqual([['s1'], '前の図形はありません']);
   });
 
-  it('w walks s1 → s2 → s3, then stops at the last shape', () => {
-    let state = key(vimState(doc), 'w');
-    expect(state.selectedIds).toEqual(['s1']);
-    state = key(state, 'w');
-    expect(state.selectedIds).toEqual(['s2']);
-    state = key(state, 'w');
-    expect(state.selectedIds).toEqual(['s3']);
-    const atEnd = key(state, 'w');
-    expect(atEnd.selectedIds).toEqual(['s3']); // unchanged
-    expect(atEnd.cursor).toEqual(state.cursor);
-    expect(atEnd.msg).toBe('no next shape');
-  });
-
-  it('b walks back s3 → s2 → s1, then stops at the first shape', () => {
-    let state = type(vimState(doc), 'www'); // on s3
-    expect(state.selectedIds).toEqual(['s3']);
-    state = key(state, 'b');
-    expect(state.selectedIds).toEqual(['s2']);
-    state = key(state, 'b');
-    expect(state.selectedIds).toEqual(['s1']);
-    const atStart = key(state, 'b');
-    expect(atStart.selectedIds).toEqual(['s1']); // unchanged
-    expect(atStart.msg).toBe('no previous shape');
-  });
-
-  it('honors a count: 3w lands three shapes forward', () => {
-    const state = type(vimState(doc), '3w');
-    expect(state.selectedIds).toEqual(['s3']);
-    expect(state.cursor).toEqual(labelCenterOf(s3));
-  });
-
-  it('does nothing when there are no shapes', () => {
-    const state = key(vimState({ shapes: [], connectors: [] }), 'w');
-    expect(state.selectedIds).toEqual([]);
-    expect(state.msg).toBe('no shapes');
-  });
-
-  it('b reverses w even on a diagonal/staircase layout (reading order is a total order)', () => {
-    // Three shapes marching down-and-left, each on its own row band (GRID*3 tall). A naive
-    // "same row within tolerance" comparator would form an A<B<C<A cycle here and break `b`.
-    const top = rect('top', GRID * 60, GRID * 10); // highest, rightmost
+  it('retraces its steps on a diagonal layout (reading order is a total order)', () => {
+    // Each on its own row band, marching down-left. A naive "same row within tolerance"
+    // comparator would form an A<B<C<A cycle here.
+    const top = rect('top', GRID * 60, GRID * 10);
     const mid = rect('mid', GRID * 30, GRID * 30);
-    const bot = rect('bot', GRID * 0, GRID * 50); // lowest, leftmost
+    const bot = rect('bot', GRID * 0, GRID * 50);
     const d: Doc = { shapes: [mid, bot, top], connectors: [] };
-    // Forward: top → mid → bot (top-to-bottom).
-    let s = key(vimState(d), 'w');
-    expect(s.selectedIds).toEqual(['top']);
-    s = key(s, 'w');
-    expect(s.selectedIds).toEqual(['mid']);
-    s = key(s, 'w');
-    expect(s.selectedIds).toEqual(['bot']);
-    // Backward must retrace exactly: bot → mid → top.
-    s = key(s, 'b');
-    expect(s.selectedIds).toEqual(['mid']);
-    s = key(s, 'b');
-    expect(s.selectedIds).toEqual(['top']);
+    expect(walk(from(d, 'top'), 2)).toEqual([['mid'], ['bot']]);
+    expect(walk(from(d, 'bot'), 2, true)).toEqual([['mid'], ['top']]);
   });
 
-  it('expands the selection to the whole group, like a hint jump would', () => {
-    const a = { ...rect('a', GRID * 20, GRID * 20), groupId: 'g1' };
-    const b = { ...rect('b', GRID * 30, GRID * 20), groupId: 'g1' };
-    const state = key(vimState({ shapes: [a, b], connectors: [] }), 'w');
-    expect(state.selectedIds).toEqual(['a', 'b']);
-    expect(state.cursor).toEqual(labelCenterOf(a));
+  it('takes a group as one stop, unless inside it', () => {
+    const a = { ...rect('a', GRID * 10, GRID * 20), groupId: 'g1' };
+    const b = { ...rect('b', GRID * 15, GRID * 20), groupId: 'g1' };
+    const d: Doc = { shapes: [a, b, s1, s2], connectors: [] };
+    expect(walk(from(d, 'a', 'b'), 2)).toEqual([['s1'], ['s2']]);
+    expect(tab(from(d, 's1'), true).selectedIds).toEqual(['a', 'b']);
+    expect(tab({ ...from(d, 'a'), enteredGroup: 'g1' }).selectedIds).toEqual(['b']);
   });
 
-  it('keeps walking when the shape it landed on is covered by one above it in z-order', () => {
-    // `over` sits on top of `big` and contains its center, so "what is under the cursor?" answers
-    // `over`, not the shape `w` just jumped to — stepping from that answer walked straight back
-    // into `big` and stalled there.
-    const big = rect('big', GRID * 20, GRID * 20, GRID * 8, GRID * 8); // center (24, 24)
-    const over = rect('over', GRID * 20, GRID * 23, GRID * 6, GRID * 2); // center (23, 24), on top
-    const last = rect('last', GRID * 20, GRID * 40);
-    const d: Doc = { shapes: [big, over, last], connectors: [] };
-    let s = key(vimState(d), 'w');
-    expect(s.selectedIds).toEqual(['over']);
-    s = key(s, 'w');
-    expect(s.selectedIds).toEqual(['big']);
-    s = key(s, 'w');
-    expect(s.selectedIds).toEqual(['last']);
-  });
-
-  it('steps off a frame in both directions (a frame has no hit-testable interior)', () => {
-    const a = rect('a', GRID * 20, GRID * 20);
+  it('gets past shapes covering each other, and frames', () => {
+    const big = rect('big', GRID * 20, GRID * 20, GRID * 8, GRID * 8);
+    const over = rect('over', GRID * 20, GRID * 23, GRID * 6, GRID * 2); // on top of big's centre
     const f = frame('f1', GRID * 20, GRID * 40);
-    const c = rect('c', GRID * 20, GRID * 60);
-    let s = type(vimState({ shapes: [a, f, c], connectors: [] }), 'ww');
-    expect(s.selectedIds).toEqual(['f1']);
-    // `shapeAt` returns nothing inside a frame, so `b` used to step back onto the frame itself.
-    const back = key(s, 'b');
-    expect(back.selectedIds).toEqual(['a']);
-    expect(back.cursor).toEqual(labelCenterOf(a));
-    s = key(s, 'w');
-    expect(s.selectedIds).toEqual(['c']);
-  });
-
-  it('clamps an overshooting count to the last/first shape instead of refusing to move', () => {
-    const fwd = type(vimState(doc), '9w');
-    expect(fwd.selectedIds).toEqual(['s3']);
-    expect(fwd.msg).toBe('');
-    const back = type(fwd, '9b');
-    expect(back.selectedIds).toEqual(['s1']);
-    expect(back.msg).toBe('');
+    const last = rect('last', GRID * 20, GRID * 60);
+    const d: Doc = { shapes: [big, over, f, last], connectors: [] };
+    expect(walk(from(d, 'over'), 3)).toEqual([['big'], ['f1'], ['last']]);
+    expect(walk(from(d, 'last'), 3, true)).toEqual([['f1'], ['big'], ['over']]);
   });
 
   it('keeps two side-by-side shapes in one row wherever they sit on the canvas', () => {
-    // Rows are derived from the shapes, not from fixed `round(y / SHAPE_ROW_H)` bands: these two
-    // centers are 2px apart but straddle a band boundary, which used to visit `right` first.
+    // 2px apart, but straddling what would be a fixed row boundary.
     const left = rect('left', GRID * 20, GRID * 20 + 23);
     const right = rect('right', GRID * 40, GRID * 20 + 21);
-    let s = key(vimState({ shapes: [right, left], connectors: [] }), 'w');
-    expect(s.selectedIds).toEqual(['left']);
-    s = key(s, 'w');
-    expect(s.selectedIds).toEqual(['right']);
+    expect(tab(from({ shapes: [right, left], connectors: [] }, 'left')).selectedIds).toEqual(['right']);
+  });
+
+  it('goes from an arrow to the shape at either end', () => {
+    const c: Connector = { id: 'c1', from: { shapeId: 's1', x: 0, y: 0 }, to: { shapeId: 's2', x: 0, y: 0 }, label: '' };
+    const d: Doc = { ...doc, connectors: [c] };
+    expect(tab(from(d, 'c1')).selectedIds).toEqual(['s2']);
+    expect(tab(from(d, 'c1'), true).selectedIds).toEqual(['s1']);
   });
 });
 
 describe('HINT mode: mouse input cancels', () => {
   it('a CLICK during HINT cancels hint mode and applies normal click semantics', () => {
     const s = rect('s1', GRID * 20, GRID * 20);
-    const state = key(vimState({ shapes: [s], connectors: [] }), 'f');
+    const state = key(fresh({ shapes: [s], connectors: [] }), 'f');
     const clicked = reduce(state, { type: 'CLICK', p: { x: GRID * 22, y: GRID * 22 }, id: 's1' });
     expect(clicked.mode).toBe('normal');
     expect(clicked.hint).toBeNull();
@@ -323,7 +262,7 @@ describe('HINT mode: mouse input cancels', () => {
 
   it('a DRAG_START during HINT cancels hint mode before the drag begins', () => {
     const s = rect('s1', GRID * 20, GRID * 20);
-    const state = key(vimState({ shapes: [s], connectors: [] }), 'f');
+    const state = key(fresh({ shapes: [s], connectors: [] }), 'f');
     const dragged = reduce(state, { type: 'DRAG_START', id: 's1' });
     expect(dragged.mode).toBe('normal');
     expect(dragged.hint).toBeNull();
@@ -335,7 +274,7 @@ describe('HINT mode: mouse input cancels', () => {
 describe('HINT mode: Esc and invalid keys', () => {
   it('Esc cancels HINT mode without changing selection or cursor', () => {
     const s = rect('s1', GRID * 20, GRID * 20);
-    const before = vimState({ shapes: [s], connectors: [] });
+    const before = fresh({ shapes: [s], connectors: [] });
     const state = key(before, 'f');
     const cancelled = key(state, 'Escape');
     expect(cancelled.mode).toBe('normal');
@@ -346,7 +285,7 @@ describe('HINT mode: Esc and invalid keys', () => {
 
   it('a key matching no remaining hint prefix is ignored, staying in HINT mode', () => {
     const shapes = Array.from({ length: 26 }, (_, i) => rect(`s${i}`, i * GRID * 10, 0));
-    const state = key(vimState({ shapes, connectors: [] }), 'f');
+    const state = key(fresh({ shapes, connectors: [] }), 'f');
     // With 26 shapes every letter is a used single-letter label; a digit can never
     // match any label and must be ignored rather than crash or exit HINT mode.
     const afterDigit = key(state, '1');
@@ -357,7 +296,7 @@ describe('HINT mode: Esc and invalid keys', () => {
 
   it('a second key that no longer matches the narrowed prefix is ignored (stays narrowed)', () => {
     const shapes = Array.from({ length: 30 }, (_, i) => rect(`s${i}`, i * GRID * 10, 0));
-    const state = key(vimState({ shapes, connectors: [] }), 'f');
+    const state = key(fresh({ shapes, connectors: [] }), 'f');
     const twoLetter = state.hint!.entries.find((e) => e.label.length === 2)!;
     const prefixKey = twoLetter.label[0];
     const narrowed = key(state, prefixKey);
@@ -384,20 +323,20 @@ const search = (state: EditorState, query: string): EditorState => confirm(setQu
 
 describe('search (/) mode: opening and typing', () => {
   it('SEARCH_OPEN enters search mode with an empty query', () => {
-    const state = open(vimState({ shapes: [], connectors: [] }));
+    const state = open(fresh({ shapes: [], connectors: [] }));
     expect(state.mode).toBe('search');
     expect(state.search).toBe('');
   });
 
   it('SEARCH_SET updates the typed query without touching the doc or matching yet', () => {
-    const state = setQuery(open(vimState({ shapes: [], connectors: [] })), 'hello');
+    const state = setQuery(open(fresh({ shapes: [], connectors: [] })), 'hello');
     expect(state.mode).toBe('search');
     expect(state.search).toBe('hello');
   });
 
   it('Esc (SEARCH_CLOSE) cancels the prompt, leaving cursor and selection untouched', () => {
     const s = withLabel('s1', GRID * 5, GRID * 5, 'target');
-    const before = vimState({ shapes: [s], connectors: [] });
+    const before = fresh({ shapes: [s], connectors: [] });
     const opened = setQuery(open(before), 'target');
     const cancelled = reduce(opened, { type: 'SEARCH_CLOSE' });
     expect(cancelled.mode).toBe('normal');
@@ -410,7 +349,7 @@ describe('search (/) mode: opening and typing', () => {
 
   it('empty query + Enter is a no-op that just closes the prompt', () => {
     const s = withLabel('s1', GRID * 5, GRID * 5, 'target');
-    const before = vimState({ shapes: [s], connectors: [] });
+    const before = fresh({ shapes: [s], connectors: [] });
     const result = search(before, '');
     expect(result.mode).toBe('normal');
     expect(result.selectedIds).toEqual([]);
@@ -422,7 +361,7 @@ describe('search (/) mode: opening and typing', () => {
 describe('search (/) mode: confirming a match', () => {
   it('jumps to and selects a shape whose label case-insensitively contains the query', () => {
     const s = withLabel('s1', GRID * 5, GRID * 5, 'Hello World');
-    const state = search(vimState({ shapes: [s], connectors: [] }), 'hello');
+    const state = search(fresh({ shapes: [s], connectors: [] }), 'hello');
     expect(state.mode).toBe('normal');
     expect(state.selectedIds).toEqual(['s1']);
     expect(state.cursor).toEqual(labelCenterOf(s));
@@ -431,7 +370,7 @@ describe('search (/) mode: confirming a match', () => {
 
   it('matches a connector label and jumps to its label position', () => {
     const c = arrow('c1', { x: 0, y: 0 }, { x: GRID * 20, y: 0 }, 'connects here');
-    const state = search(vimState({ shapes: [], connectors: [c] }), 'connects');
+    const state = search(fresh({ shapes: [], connectors: [c] }), 'connects');
     expect(state.mode).toBe('normal');
     expect(state.selectedIds).toEqual(['c1']);
     // Straight connector with no shape endpoints: label position is the segment midpoint,
@@ -443,21 +382,21 @@ describe('search (/) mode: confirming a match', () => {
     const cursor = initialState(null, true).cursor;
     const far = withLabel('far', cursor.x + GRID * 100, cursor.y, 'match');
     const near = withLabel('near', cursor.x + GRID * 2, cursor.y, 'match');
-    const state = search(vimState({ shapes: [far, near], connectors: [] }), 'match');
+    const state = search(fresh({ shapes: [far, near], connectors: [] }), 'match');
     expect(state.selectedIds).toEqual(['near']);
   });
 
   it('expands the selection to the whole group, like a click or hint jump would', () => {
     const a = { ...withLabel('a', 0, 0, 'target'), groupId: 'g1' };
     const b = { ...rect('b', GRID * 10, 0), groupId: 'g1' };
-    const state = search(vimState({ shapes: [a, b], connectors: [] }), 'target');
+    const state = search(fresh({ shapes: [a, b], connectors: [] }), 'target');
     expect(state.selectedIds).toEqual(['a', 'b']);
     expect(state.cursor).toEqual(labelCenterOf(a));
   });
 
   it('shows "no match: <query>" and stays put when nothing matches', () => {
     const s = withLabel('s1', GRID * 5, GRID * 5, 'apple');
-    const before = vimState({ shapes: [s], connectors: [] });
+    const before = fresh({ shapes: [s], connectors: [] });
     const state = search(before, 'banana');
     expect(state.mode).toBe('normal');
     expect(state.msg).toBe('no match: banana');
@@ -468,7 +407,9 @@ describe('search (/) mode: confirming a match', () => {
   });
 });
 
-describe('n / N: repeat search', () => {
+describe('F3 / Shift+F3: repeat search', () => {
+  const next = (st: EditorState, dir: 1 | -1 = 1) => reduce(st, { type: 'SEARCH_STEP', dir });
+
   it('n cycles forward through matches in document order (shapes then connectors), wrapping around', () => {
     // Cursor starts at the default (GRID*10, GRID*10); s1 sits right on top of it while
     // s2 and c1 are placed further away, in increasing distance order.
@@ -481,14 +422,14 @@ describe('n / N: repeat search', () => {
       { x: cursor.x + GRID * 10, y: cursor.y + GRID * 60 },
       'foo-3',
     );
-    const state = search(vimState({ shapes: [s1, s2], connectors: [c1] }), 'foo');
+    const state = search(fresh({ shapes: [s1, s2], connectors: [c1] }), 'foo');
     expect(state.selectedIds).toEqual(['s1']); // nearest to the default cursor
 
-    const n1 = key(state, 'n');
+    const n1 = next(state);
     expect(n1.selectedIds).toEqual(['s2']);
-    const n2 = key(n1, 'n');
+    const n2 = next(n1);
     expect(n2.selectedIds).toEqual(['c1']);
-    const n3 = key(n2, 'n'); // wraps back to the first match
+    const n3 = next(n2); // wraps back to the first match
     expect(n3.selectedIds).toEqual(['s1']);
   });
 
@@ -499,15 +440,15 @@ describe('n / N: repeat search', () => {
     const a = { ...withLabel('a', cursor.x, cursor.y, 'foo-a'), groupId: 'g1' };
     const b = { ...withLabel('b', cursor.x + GRID * 30, cursor.y, 'foo-b'), groupId: 'g1' };
     const c = withLabel('c', cursor.x + GRID * 60, cursor.y, 'foo-c');
-    const state = search(vimState({ shapes: [a, b, c], connectors: [] }), 'foo');
+    const state = search(fresh({ shapes: [a, b, c], connectors: [] }), 'foo');
     expect(state.selectedIds).toEqual(['a', 'b']); // landed on a, group-expanded
 
-    const n1 = key(state, 'n');
+    const n1 = next(state);
     expect(n1.selectedIds).toEqual(['a', 'b']); // landed on b, same group
     expect(n1.cursor).toEqual(labelCenterOf(b));
-    const n2 = key(n1, 'n');
+    const n2 = next(n1);
     expect(n2.selectedIds).toEqual(['c']);
-    const n3 = key(n2, 'n'); // wraps back to a
+    const n3 = next(n2); // wraps back to a
     expect(n3.selectedIds).toEqual(['a', 'b']);
     expect(n3.cursor).toEqual(labelCenterOf(a));
   });
@@ -515,410 +456,101 @@ describe('n / N: repeat search', () => {
   it('N cycles backward, wrapping around to the last match', () => {
     const s1 = withLabel('s1', 0, 0, 'foo-1');
     const s2 = withLabel('s2', GRID * 30, 0, 'foo-2');
-    const state = search(vimState({ shapes: [s1, s2], connectors: [] }), 'foo');
+    const state = search(fresh({ shapes: [s1, s2], connectors: [] }), 'foo');
     expect(state.selectedIds).toEqual(['s1']);
-    const p1 = key(state, 'N'); // wraps backward past the first match
+    const p1 = next(state, -1); // wraps backward past the first match
     expect(p1.selectedIds).toEqual(['s2']);
-    const p2 = key(p1, 'N');
+    const p2 = next(p1, -1);
     expect(p2.selectedIds).toEqual(['s1']);
   });
 
   it('re-evaluates against the current doc on every press, so a deleted match does not crash', () => {
     const s1 = withLabel('s1', 0, 0, 'foo-1');
     const s2 = withLabel('s2', GRID * 30, 0, 'foo-2');
-    const state = search(vimState({ shapes: [s1, s2], connectors: [] }), 'foo');
+    const state = search(fresh({ shapes: [s1, s2], connectors: [] }), 'foo');
     expect(state.selectedIds).toEqual(['s1']);
     // Delete the currently-selected match out from under the search.
     const doc = { shapes: [s2], connectors: [] };
     const afterDelete: EditorState = { ...state, doc, selectedIds: [] };
-    const n1 = key(afterDelete, 'n');
+    const n1 = next(afterDelete);
     expect(n1.mode).toBe('normal');
     expect(n1.selectedIds).toEqual(['s2']);
   });
 
   it('shows a message and does nothing when there is no previous search', () => {
     const s = withLabel('s1', 0, 0, 'foo');
-    const before = vimState({ shapes: [s], connectors: [] });
-    const state = key(before, 'n');
+    const before = fresh({ shapes: [s], connectors: [] });
+    const state = next(before);
     expect(state.selectedIds).toEqual([]);
     expect(state.msg).toBe('no previous search');
   });
 
   it('shows "no match" and leaves selection alone if the last search now matches nothing', () => {
     const s = withLabel('s1', 0, 0, 'foo');
-    const state = search(vimState({ shapes: [s], connectors: [] }), 'foo');
+    const state = search(fresh({ shapes: [s], connectors: [] }), 'foo');
     expect(state.selectedIds).toEqual(['s1']);
     const doc = { shapes: [{ ...s, label: 'bar' }], connectors: [] };
-    const noMatch = key({ ...state, doc }, 'n');
+    const noMatch = next({ ...state, doc });
     expect(noMatch.msg).toBe('no match: foo');
     expect(noMatch.selectedIds).toEqual(['s1']); // untouched
   });
 });
 
-describe('. (dot repeat)', () => {
-  it('is a no-op with a message when there is no prior edit', () => {
-    const before = vimState({ shapes: [], connectors: [] });
-    const state = key(before, '.');
-    expect(state.doc).toBe(before.doc);
-    expect(state.msg).toBe('nothing to repeat');
+describe('`.` repeats the last edit at the pointer', () => {
+  const empty: Doc = { shapes: [], connectors: [] };
+  const repeat = (st: EditorState, x: number, y: number) =>
+    reduce(st, { type: 'REPEAT', at: { x: GRID * x, y: GRID * y } });
+  const label = (st: EditorState, text: string) => reduce(st, { type: 'INSERT_COMMIT', label: text });
+  /** Draws a rect by dragging, and labels it. */
+  const drawn = () => {
+    let st = reduce(fresh(empty), { type: 'START_DRAW_AT', kind: 'rect', p: { x: 0, y: 0 } });
+    st = reduce(st, { type: 'CLICK', p: { x: GRID * 8, y: GRID * 4 } });
+    return label(st, 'first');
+  };
+
+  it('does nothing, and says so, before there is anything to repeat', () => {
+    const before = fresh(empty);
+    const st = repeat(before, 1, 1);
+    expect([st.doc, st.msg]).toEqual([before.doc, '繰り返す操作がありません']);
   });
 
-  it('repeats a draw commit: same kind/size, anchored at the new cursor', () => {
-    let state = vimState({ shapes: [], connectors: [] });
-    state = key(state, 'r'); // DRAW rect, default size
-    state = key(state, 'Enter'); // commit
-    expect(state.doc.shapes).toHaveLength(1);
-    const first = state.doc.shapes[0];
-    expect(first.kind).toBe('rect');
-
-    state = key(state, 'l');
-    state = key(state, 'l');
-    state = key(state, 'j');
-    const cursorAtRepeat = state.cursor;
-    state = key(state, '.');
-
-    expect(state.doc.shapes).toHaveLength(2);
-    const second = state.doc.shapes.find((s) => s.id !== first.id)!;
-    expect(second.kind).toBe('rect');
-    expect(second.w).toBe(first.w);
-    expect(second.h).toBe(first.h);
-    expect(second.x).toBe(cursorAtRepeat.x);
-    expect(second.y).toBe(cursorAtRepeat.y);
-    expect(state.selectedIds).toEqual([second.id]);
+  it('stamps a drawn shape again and again: same size, blank, centred, not selected', () => {
+    const st = repeat(repeat(drawn(), 20, 20), 40, 20);
+    expect(st.doc.shapes).toHaveLength(3);
+    expect(st.doc.shapes[2]).toMatchObject({ kind: 'rect', x: GRID * 36, y: GRID * 18, w: GRID * 8, h: GRID * 4, label: '' });
+    expect(st.selectedIds).toEqual([]);
+    expect(st.mode).toBe('normal');
+    const undone = reduce(st, { type: 'UNDO' });
+    expect(undone.doc.shapes).toHaveLength(2);
+    expect(repeat(undone, 40, 20).doc.shapes).toHaveLength(3);
   });
 
-  it('repeats a resized draw commit with the adjusted size, not the default', () => {
-    let state = vimState({ shapes: [], connectors: [] });
-    state = key(state, 'e'); // DRAW ellipse
-    state = key(state, 'l'); // widen
-    state = key(state, 'j'); // taller
-    state = key(state, 'Enter');
-    const first = state.doc.shapes[0];
-    state = key(state, '.');
-    const second = state.doc.shapes.find((s) => s.id !== first.id)!;
-    expect(second.kind).toBe('ellipse');
-    expect(second.w).toBe(first.w);
-    expect(second.h).toBe(first.h);
+  it('repeats an inserted shape', () => {
+    const st = label(reduce(fresh(empty), { type: 'INSERT_SHAPE_AT', kind: 'triangle', p: { x: 0, y: 0 } }), '');
+    expect(repeat(st, 30, 30).doc.shapes[1]).toMatchObject({ kind: 'triangle', direction: 'up', w: GRID * 10, h: GRID * 6 });
   });
 
-  it('repeats a text creation: same text, placed at the new cursor exactly as t would', () => {
-    let state = vimState({ shapes: [], connectors: [] });
-    const cursorAtCreate = state.cursor;
-    state = key(state, 't'); // start text insert
-    state = reduce(state, { type: 'INSERT_COMMIT', label: 'hello' });
-    expect(state.doc.shapes).toHaveLength(1);
-    const first = state.doc.shapes[0];
-    expect(first.label).toBe('hello');
-
-    state = key(state, 'l');
-    const cursorAtRepeat = state.cursor;
-    state = key(state, '.');
-
-    expect(state.doc.shapes).toHaveLength(2);
-    const second = state.doc.shapes.find((s) => s.id !== first.id)!;
-    expect(second.label).toBe('hello');
-    expect(second.w).toBe(first.w);
-    expect(second.h).toBe(first.h);
-    // The same offset from the point aimed at, not the same corner: `t` centers a
-    // TEXT_START_BOX on the cursor and grows right/down, so a repeat that anchored its
-    // top-left at the cursor would land down-right of the box it is meant to reproduce.
-    expect(second.x - cursorAtRepeat.x).toBe(first.x - cursorAtCreate.x);
-    expect(second.y - cursorAtRepeat.y).toBe(first.y - cursorAtCreate.y);
+  it('repeats a text, words and all, but not an edit of what was there', () => {
+    const st = repeat(label(reduce(fresh(empty), { type: 'TEXT_AT', p: { x: 0, y: 0 } }), 'hello'), 20, 20);
+    const [a, b] = st.doc.shapes;
+    expect(b).toMatchObject({ label: 'hello', w: a.w, h: a.h, x: a.x + GRID * 20, y: a.y + GRID * 20 });
+    const edited = label(reduce(fresh({ shapes: [rect('s1', 0, 0)], connectors: [] }), { type: 'START_INSERT', id: 's1' }), 'x');
+    expect(edited.lastEdit).toBeNull();
   });
 
-  it('does not record editing an existing shape label as a repeatable text creation', () => {
-    const s = rect('s1', GRID * 10, GRID * 10);
-    let state = vimState({ shapes: [s], connectors: [] });
-    state = key(state, 'i'); // edit existing shape's label
-    state = reduce(state, { type: 'INSERT_COMMIT', label: 'renamed' });
-    expect(state.lastEdit).toBeNull();
-    const before = state;
-    state = key(state, '.');
-    expect(state.doc).toBe(before.doc);
-    expect(state.msg).toBe('nothing to repeat');
+  it('repeats a delete on what the pointer is over, whatever is selected', () => {
+    const doc: Doc = { shapes: ['a', 'b', 'c'].map((id, i) => rect(id, GRID * 10 * i, 0)), connectors: [] };
+    let st = key({ ...fresh(doc), selectedIds: ['a'] }, 'Delete');
+    st = repeat({ ...st, selectedIds: ['c'] }, 12, 2);
+    expect(st.doc.shapes.map((s) => s.id)).toEqual(['c']);
+    expect(repeat(st, 50, 50).msg).toBe('ポインタの下に図形がありません');
   });
 
-  it('repeats a delete: removes whatever is under the cursor now, not the original target', () => {
-    const cursor = initialState(null, true).cursor;
-    const s1 = rect('s1', cursor.x, cursor.y);
-    const s2 = rect('s2', cursor.x, cursor.y); // stacked on the same spot
-    let state = vimState({ shapes: [s1, s2], connectors: [] });
-    state = key(state, 'd');
-    expect(state.doc.shapes).toHaveLength(1);
-    state = key(state, '.');
-    expect(state.doc.shapes).toHaveLength(0);
-  });
-
-  it('delete-repeat is a no-op with a message once nothing remains under the cursor', () => {
-    const cursor = initialState(null, true).cursor;
-    const s1 = rect('s1', cursor.x, cursor.y);
-    let state = vimState({ shapes: [s1], connectors: [] });
-    state = key(state, 'd');
-    expect(state.doc.shapes).toHaveLength(0);
-    state = key(state, '.');
-    expect(state.doc.shapes).toHaveLength(0);
-    expect(state.msg).toBe('nothing under cursor');
-  });
-
-  it('repeats a paste: pastes the yanked clipboard again at the new cursor', () => {
-    const cursor = initialState(null, true).cursor;
-    const s1 = rect('s1', cursor.x, cursor.y);
-    let state = vimState({ shapes: [s1], connectors: [] });
-    state = key(state, 'y'); // yank the shape under the cursor
-    state = key(state, 'l');
-    state = key(state, 'l');
-    state = key(state, 'p'); // paste once
-    expect(state.doc.shapes).toHaveLength(2);
-
-    state = key(state, 'j');
-    const cursorAtRepeat = state.cursor;
-    state = key(state, '.');
-
-    expect(state.doc.shapes).toHaveLength(3);
-    const pastedAgain = state.doc.shapes.find(
-      (s) => s.x === cursorAtRepeat.x && s.y === cursorAtRepeat.y,
-    );
-    expect(pastedAgain).toBeDefined();
-  });
-
-  it('each . is its own undo step', () => {
-    let state = vimState({ shapes: [], connectors: [] });
-    state = key(state, 'r');
-    state = key(state, 'Enter');
-    state = key(state, '.');
-    state = key(state, '.');
-    expect(state.doc.shapes).toHaveLength(3);
-
-    state = key(state, 'u');
-    expect(state.doc.shapes).toHaveLength(2);
-    state = key(state, 'u');
-    expect(state.doc.shapes).toHaveLength(1);
-    state = key(state, 'u');
-    expect(state.doc.shapes).toHaveLength(0);
-  });
-
-  it('still repeats after an undo: lastEdit survives UNDO', () => {
-    let state = vimState({ shapes: [], connectors: [] });
-    state = key(state, 'r');
-    state = key(state, 'Enter');
-    expect(state.doc.shapes).toHaveLength(1);
-    state = key(state, 'u');
-    expect(state.doc.shapes).toHaveLength(0);
-    expect(state.lastEdit).not.toBeNull();
-
-    state = key(state, '.');
-    expect(state.doc.shapes).toHaveLength(1);
-  });
-
-  it('ignores a count prefix and repeats exactly once', () => {
-    let state = vimState({ shapes: [], connectors: [] });
-    state = key(state, 'r');
-    state = key(state, 'Enter');
-    state = type(state, '3.');
-    expect(state.doc.shapes).toHaveLength(2);
-  });
-});
-
-describe('marks: m (set) and \' (jump)', () => {
-  it('m enters a pending mark-set state without touching the doc/cursor', () => {
-    const before = vimState({ shapes: [], connectors: [] });
-    const state = key(before, 'm');
-    expect(state.pending).toBe('mark-set');
-    expect(state.mode).toBe('normal');
-    expect(state.cursor).toEqual(before.cursor);
-    expect(state.marks).toEqual({});
-  });
-
-  it('m then a letter records the current cursor under that letter and clears pending', () => {
-    let state = vimState({ shapes: [], connectors: [] });
-    const here = state.cursor;
-    state = type(state, 'ma');
-    expect(state.pending).toBeNull();
-    expect(state.marks.a).toEqual(here);
-    expect(state.msg).toBe('mark set: a');
-  });
-
-  it("' then a letter jumps the cursor back to the recorded mark", () => {
-    let state = vimState({ shapes: [], connectors: [] });
-    const markedAt = state.cursor;
-    state = type(state, 'ma'); // mark a at the starting cursor
-    state = key(state, 'l');
-    state = key(state, 'l');
-    state = key(state, 'j');
-    expect(state.cursor).not.toEqual(markedAt); // moved away first
-
-    state = type(state, "'a");
-    expect(state.pending).toBeNull();
-    expect(state.cursor).toEqual(markedAt);
-    expect(state.msg).toBe('');
-  });
-
-  it("' to an unset mark reports 'mark not set' and leaves the cursor alone", () => {
-    let state = vimState({ shapes: [], connectors: [] });
-    const cursor = state.cursor;
-    state = type(state, "'z");
-    expect(state.pending).toBeNull();
-    expect(state.cursor).toEqual(cursor);
-    expect(state.msg).toBe('mark not set: z');
-  });
-
-  it('Esc cancels a pending mark-set without recording anything', () => {
-    let state = vimState({ shapes: [], connectors: [] });
-    state = key(state, 'm');
-    expect(state.pending).toBe('mark-set');
-    state = key(state, 'Escape');
-    expect(state.pending).toBeNull();
-    expect(state.marks).toEqual({});
-  });
-
-  it('Esc cancels a pending mark-jump the same way', () => {
-    let state = vimState({ shapes: [], connectors: [] });
-    state = type(state, 'ma'); // so a jump *could* succeed if not cancelled
-    const cursor = state.cursor;
-    state = key(state, "'");
-    expect(state.pending).toBe('mark-jump');
-    state = key(state, 'Escape');
-    expect(state.pending).toBeNull();
-    expect(state.cursor).toEqual(cursor);
-  });
-
-  it('a non-letter key silently cancels a pending mark-set (no message, nothing recorded)', () => {
-    let state = vimState({ shapes: [], connectors: [] });
-    state = key(state, 'm');
-    state = key(state, '5'); // digit: not a-z
-    expect(state.pending).toBeNull();
-    expect(state.marks).toEqual({});
-    expect(state.msg).toBe(''); // silent: no "cancelled"-style message
-  });
-
-  it('a non-letter key silently cancels a pending mark-jump', () => {
-    let state = vimState({ shapes: [], connectors: [] });
-    state = type(state, 'ma'); // mark a at the starting cursor
-    state = key(state, 'l');
-    state = key(state, 'j'); // move away from the mark
-    const movedTo = state.cursor;
-    state = key(state, "'");
-    state = key(state, '.'); // punctuation-ish key, not a-z
-    expect(state.pending).toBeNull();
-    expect(state.cursor).toEqual(movedTo); // no jump happened; cursor stayed put
-    expect(state.cursor).not.toEqual(state.marks.a);
-  });
-
-  it('an uppercase letter (Shift+letter) also cancels silently, not treated as a-z', () => {
-    let state = vimState({ shapes: [], connectors: [] });
-    state = key(state, 'm');
-    state = reduce(state, { type: 'KEY', key: 'A', ctrl: false, shift: true });
-    expect(state.pending).toBeNull();
-    expect(state.marks).toEqual({});
-  });
-
-  it('marks survive deleting the shape that was under the cursor when set', () => {
-    const s = rect('s1', GRID * 10, GRID * 10);
-    let state = vimState({ shapes: [s], connectors: [] });
-    state = { ...state, cursor: { x: GRID * 10, y: GRID * 10 } };
-    state = type(state, 'ma'); // mark recorded at the shape's position
-    const markedPos = state.marks.a;
-    state = key(state, 'd'); // delete the shape under the cursor
-    expect(state.doc.shapes).toHaveLength(0);
-    state = key(state, 'l'); // move away
-    state = type(state, "'a");
-    expect(state.cursor).toEqual(markedPos); // jump still works, unaffected by the deletion
-  });
-
-  it('multiple marks are independent of each other', () => {
-    let state = vimState({ shapes: [], connectors: [] });
-    const posA = state.cursor;
-    state = type(state, 'ma');
-    state = key(state, 'l');
-    state = key(state, 'l');
-    const posB = state.cursor;
-    state = type(state, 'mb');
-    state = key(state, 'j');
-
-    state = type(state, "'a");
-    expect(state.cursor).toEqual(posA);
-    state = type(state, "'b");
-    expect(state.cursor).toEqual(posB);
-  });
-
-  it('m/\' sequences leave count/other pending state uncorrupted afterward', () => {
-    let state = vimState({ shapes: [], connectors: [] });
-    state = type(state, '3'); // count prefix in progress
-    expect(state.count).toBe('3');
-    state = key(state, 'm'); // m cancels/consumes the count, starts pending
-    expect(state.count).toBe('');
-    state = key(state, 'a'); // resolves mark-set
-    expect(state.pending).toBeNull();
-    expect(state.count).toBe('');
-
-    // A plain, uncounted movement afterward should move by exactly one grid step,
-    // proving the earlier '3' didn't leak into a later move.
-    const before = state.cursor;
-    state = key(state, 'l');
-    expect(state.cursor.x - before.x).toBe(GRID);
-
-    // Same check for the jump side: a stray count before ' must not survive into
-    // the mark-jump resolution or beyond.
-    state = type(state, '2');
-    state = key(state, "'");
-    expect(state.count).toBe('');
-    state = key(state, 'a');
-    expect(state.pending).toBeNull();
-    expect(state.count).toBe('');
-  });
-
-  it('m then d sets mark "d" — the letter is consumed by the pending state, nothing is deleted', () => {
-    const cursor = initialState(null, true).cursor;
-    const s = rect('s1', cursor.x, cursor.y); // a shape under the cursor that d would normally delete
-    let state = vimState({ shapes: [s], connectors: [] });
-    const here = state.cursor;
-    state = type(state, 'md');
-    expect(state.pending).toBeNull();
-    expect(state.marks.d).toEqual(here);
-    expect(state.doc.shapes).toHaveLength(1); // NOT deleted
-    expect(state.msg).toBe('mark set: d');
-  });
-
-  it("' then f jumps to mark f — the letter is consumed by the pending state, no HINT mode", () => {
-    const cursor = initialState(null, true).cursor;
-    const s = rect('s1', cursor.x, cursor.y); // a shape exists, so f *could* enter HINT mode
-    let state = vimState({ shapes: [s], connectors: [] });
-    const markedAt = state.cursor;
-    state = type(state, 'mf'); // record mark f
-    state = key(state, 'l');
-    state = key(state, 'j');
-    state = type(state, "'f");
-    expect(state.mode).toBe('normal'); // NOT hint
-    expect(state.hint).toBeNull();
-    expect(state.pending).toBeNull();
-    expect(state.cursor).toEqual(markedAt);
-  });
-
-  it('a mouse click cancels a pending mark-set, so a following d deletes instead of marking', () => {
-    const cursor = initialState(null, true).cursor;
-    const s = rect('s1', cursor.x, cursor.y);
-    let state = vimState({ shapes: [s], connectors: [] });
-    state = key(state, 'm');
-    expect(state.pending).toBe('mark-set');
-    state = reduce(state, { type: 'CLICK', p: state.cursor }); // click cancels the pending sequence
-    expect(state.pending).toBeNull();
-    state = key(state, 'd'); // ...so d acts normally again
-    expect(state.doc.shapes).toHaveLength(0); // deleted, not recorded as mark "d"
-    expect(state.marks.d).toBeUndefined();
-  });
-
-  it('other mouse-initiated actions also cancel a pending mark sequence', () => {
-    let state = vimState({ shapes: [rect('s1', 0, 0)], connectors: [] });
-    state = key(state, "'");
-    expect(state.pending).toBe('mark-jump');
-    state = reduce(state, { type: 'DRAG_START', id: 's1' });
-    expect(state.pending).toBeNull();
-
-    state = key(state, 'm');
-    expect(state.pending).toBe('mark-set');
-    state = reduce(state, { type: 'CONTEXT_MENU_OPEN', screen: { x: 0, y: 0 }, world: { x: 0, y: 0 } });
-    expect(state.pending).toBeNull();
-    expect(state.marks).toEqual({});
+  it('repeats a paste', () => {
+    const clip = { shapes: [rect('a', 0, 0)], connectors: [] };
+    const st = repeat(reduce(fresh(empty), { type: 'PASTE_CLIP', clip }), 20, 20);
+    expect(st.doc.shapes[1]).toMatchObject({ x: GRID * 20, y: GRID * 20 });
+    expect(st.selectedIds).toEqual([]);
   });
 });
 
@@ -932,7 +564,7 @@ describe('SET_FONT_SIZE', () => {
 
   it('sets fontSize on a single selected shape, storing "m" as undefined (the default)', () => {
     const s1 = rect('s1', 0, 0);
-    let state = vimState({ shapes: [s1], connectors: [] });
+    let state = fresh({ shapes: [s1], connectors: [] });
     state = reduce(state, { type: 'SET_FONT_SIZE', ids: ['s1'], fontSize: 'l' });
     expect(state.doc.shapes[0].fontSize).toBe('l');
     state = reduce(state, { type: 'SET_FONT_SIZE', ids: ['s1'], fontSize: 'm' });
@@ -943,7 +575,7 @@ describe('SET_FONT_SIZE', () => {
     const s1 = rect('s1', 0, 0);
     const s2 = rect('s2', 100, 100);
     const c1 = conn('c1');
-    let state = vimState({ shapes: [s1, s2], connectors: [c1] });
+    let state = fresh({ shapes: [s1, s2], connectors: [c1] });
     state = reduce(state, { type: 'SET_FONT_SIZE', ids: ['s1', 's2', 'c1'], fontSize: 's' });
     expect(state.doc.shapes[0].fontSize).toBe('s');
     expect(state.doc.shapes[1].fontSize).toBe('s');
@@ -951,14 +583,14 @@ describe('SET_FONT_SIZE', () => {
   });
 
   it('is a no-op for an empty id list', () => {
-    const state = vimState({ shapes: [rect('s1', 0, 0)], connectors: [] });
+    const state = fresh({ shapes: [rect('s1', 0, 0)], connectors: [] });
     const next = reduce(state, { type: 'SET_FONT_SIZE', ids: [], fontSize: 'l' });
     expect(next).toBe(state);
   });
 
   it('re-fits a text shape\'s box to the new size, mirroring how label edits resize it', () => {
     const text: Shape = { id: 't1', kind: 'text', x: 0, y: 0, w: 32, h: 32, label: 'hello world' };
-    let state = vimState({ shapes: [text], connectors: [] });
+    let state = fresh({ shapes: [text], connectors: [] });
     const mSize = state.doc.shapes[0];
     state = reduce(state, { type: 'SET_FONT_SIZE', ids: ['t1'], fontSize: 'l' });
     const lSize = state.doc.shapes[0];
@@ -969,14 +601,14 @@ describe('SET_FONT_SIZE', () => {
 
   it('leaves a non-text shape\'s box untouched (user-controlled size)', () => {
     const s1 = rect('s1', 0, 0, 64, 64);
-    let state = vimState({ shapes: [s1], connectors: [] });
+    let state = fresh({ shapes: [s1], connectors: [] });
     state = reduce(state, { type: 'SET_FONT_SIZE', ids: ['s1'], fontSize: 'l' });
     expect(state.doc.shapes[0]).toMatchObject({ w: 64, h: 64 });
   });
 
   it('undoes back to the prior fontSize as one step', () => {
     const s1 = rect('s1', 0, 0);
-    let state = vimState({ shapes: [s1], connectors: [] });
+    let state = fresh({ shapes: [s1], connectors: [] });
     state = reduce(state, { type: 'SET_FONT_SIZE', ids: ['s1'], fontSize: 'l' });
     expect(state.doc.shapes[0].fontSize).toBe('l');
     state = reduce(state, { type: 'UNDO' });
@@ -996,7 +628,7 @@ describe('INSERT_AUTOSIZE: a text shape keeps up with the text being typed into 
 
   /** Opens the text-edit overlay on `shapes[0]`. */
   const startEditing = (shapes: Shape[]): EditorState =>
-    reduce(vimState({ shapes, connectors: [] }), { type: 'START_INSERT', id: shapes[0].id });
+    reduce(fresh({ shapes, connectors: [] }), { type: 'START_INSERT', id: shapes[0].id });
 
   /** Starts editing `shapes[0]`'s label and types `label` into the overlay. */
   const typeInto = (shapes: Shape[], label: string): EditorState =>
@@ -1048,7 +680,7 @@ describe('INSERT_AUTOSIZE: a text shape keeps up with the text being typed into 
   it('never shrinks a fresh text shape below the box it was created with', () => {
     // `t` on empty canvas makes a roomy box to start typing into; the first character used to
     // snap it down to one character wide the moment it was typed.
-    let state = key(vimState({ shapes: [], connectors: [] }), 't');
+    let state = reduce(fresh({ shapes: [], connectors: [] }), { type: 'TEXT_AT', p: { x: 0, y: 0 } });
     const created = state.doc.shapes[0];
     state = reduce(state, { type: 'INSERT_AUTOSIZE', label: 'a' });
     expect(state.doc.shapes[0]).toMatchObject({ w: created.w, h: created.h });
@@ -1058,7 +690,7 @@ describe('INSERT_AUTOSIZE: a text shape keeps up with the text being typed into 
 
   it('does the same for the sidebar label field, floored at the size the session started at', () => {
     const t: Shape = { id: 't1', kind: 'text', x: 0, y: 0, w: GRID * 4, h: GRID * 2, label: '' };
-    let state = vimState({ shapes: [t], connectors: [] });
+    let state = fresh({ shapes: [t], connectors: [] });
     state = reduce(state, { type: 'SET_LABEL', id: 't1', label: 'hello world' });
     expect(state.doc.shapes[0].w).toBeGreaterThan(t.w);
     state = reduce(state, { type: 'SET_LABEL', id: 't1', label: 'hi' });
@@ -1068,7 +700,7 @@ describe('INSERT_AUTOSIZE: a text shape keeps up with the text being typed into 
   });
 
   it('is ignored outside insert mode', () => {
-    const state = vimState({ shapes: [rect('s1', 0, 0)], connectors: [] });
+    const state = fresh({ shapes: [rect('s1', 0, 0)], connectors: [] });
     expect(reduce(state, { type: 'INSERT_AUTOSIZE', label: 'hello world' })).toBe(state);
   });
 
@@ -1090,32 +722,6 @@ describe('INSERT_AUTOSIZE: a text shape keeps up with the text being typed into 
   });
 });
 
-describe('Frame: creation via o', () => {
-  it('o enters DRAW mode with kind "frame"; Enter places a frame shape', () => {
-    let state = vimState({ shapes: [], connectors: [] });
-    state = key(state, 'o');
-    expect(state.mode).toBe('draw');
-    expect(state.draw?.kind).toBe('frame');
-    state = key(state, 'Enter');
-    expect(state.mode).toBe('normal');
-    expect(state.doc.shapes).toHaveLength(1);
-    expect(state.doc.shapes[0].kind).toBe('frame');
-  });
-});
-
-describe('Triangle: creation via g', () => {
-  it('g enters DRAW mode with kind "triangle"; Enter places a triangle shape', () => {
-    let state = vimState({ shapes: [], connectors: [] });
-    state = key(state, 'g');
-    expect(state.mode).toBe('draw');
-    expect(state.draw?.kind).toBe('triangle');
-    state = key(state, 'Enter');
-    expect(state.mode).toBe('normal');
-    expect(state.doc.shapes).toHaveLength(1);
-    expect(state.doc.shapes[0].kind).toBe('triangle');
-  });
-});
-
 describe('Frame: containment on move', () => {
   const frame = (id: string, x: number, y: number, w: number, h: number): Shape => ({
     id,
@@ -1130,7 +736,7 @@ describe('Frame: containment on move', () => {
   it('DRAG_MOVE (mouse path) carries along a shape whose center was inside the frame at drag start', () => {
     const f = frame('f1', 0, 0, GRID * 10, GRID * 10);
     const inner = rect('in', GRID * 2, GRID * 2, GRID * 2, GRID * 2); // center well inside f1
-    let state = vimState({ shapes: [f, inner], connectors: [] });
+    let state = fresh({ shapes: [f, inner], connectors: [] });
     state = reduce(state, { type: 'DRAG_START', id: 'f1' });
     state = reduce(state, { type: 'DRAG_MOVE', id: 'f1', to: { x: GRID * 5, y: GRID * 5 } });
     const movedFrame = state.doc.shapes.find((s) => s.id === 'f1')!;
@@ -1145,36 +751,14 @@ describe('Frame: containment on move', () => {
   it('DRAG_MOVE does not move a shape whose center is outside the frame', () => {
     const f = frame('f1', 0, 0, GRID * 4, GRID * 4);
     const outside = rect('out', GRID * 20, GRID * 20, GRID * 2, GRID * 2);
-    let state = vimState({ shapes: [f, outside], connectors: [] });
+    let state = fresh({ shapes: [f, outside], connectors: [] });
     state = reduce(state, { type: 'DRAG_START', id: 'f1' });
     state = reduce(state, { type: 'DRAG_MOVE', id: 'f1', to: { x: GRID * 5, y: GRID * 5 } });
     const untouched = state.doc.shapes.find((s) => s.id === 'out')!;
     expect(untouched).toMatchObject({ x: GRID * 20, y: GRID * 20 });
   });
 
-  it('keyboard MOVE mode (v + hjkl) carries along contained shapes on every step', () => {
-    const f = frame('f1', 0, 0, GRID * 10, GRID * 10);
-    const inner = rect('in', GRID * 2, GRID * 2, GRID * 2, GRID * 2);
-    let state = vimState({ shapes: [f, inner], connectors: [] });
-    state = { ...state, selectedIds: ['f1'] };
-    state = key(state, 'v');
-    expect(state.mode).toBe('move');
-    state = key(state, 'l');
-    let movedFrame = state.doc.shapes.find((s) => s.id === 'f1')!;
-    let movedInner = state.doc.shapes.find((s) => s.id === 'in')!;
-    expect(movedFrame.x).toBe(GRID);
-    expect(movedInner.x).toBe(GRID * 2 + GRID);
-    // a second step keeps carrying the same contents (membership stays fixed for the gesture)
-    state = key(state, 'l');
-    movedFrame = state.doc.shapes.find((s) => s.id === 'f1')!;
-    movedInner = state.doc.shapes.find((s) => s.id === 'in')!;
-    expect(movedFrame.x).toBe(GRID * 2);
-    expect(movedInner.x).toBe(GRID * 2 + GRID * 2);
-    state = key(state, 'Enter');
-    expect(state.mode).toBe('normal');
-  });
-
-  it('plain (vim-off) arrow-key nudge carries along contained shapes', () => {
+  it('arrow-key nudge carries along contained shapes', () => {
     const f = frame('f1', 0, 0, GRID * 10, GRID * 10);
     const inner = rect('in', GRID * 2, GRID * 2, GRID * 2, GRID * 2);
     let state = initialState({ shapes: [f, inner], connectors: [] }, false);
@@ -1190,7 +774,7 @@ describe('Frame: containment on move', () => {
     const outer = frame('outer', 0, 0, GRID * 20, GRID * 20);
     const inner = frame('inner', GRID * 2, GRID * 2, GRID * 6, GRID * 6); // center inside outer
     const leaf = rect('leaf', GRID * 3, GRID * 3, GRID * 2, GRID * 2); // center inside inner (and outer)
-    let state = vimState({ shapes: [outer, inner, leaf], connectors: [] });
+    let state = fresh({ shapes: [outer, inner, leaf], connectors: [] });
     state = reduce(state, { type: 'DRAG_START', id: 'outer' });
     state = reduce(state, { type: 'DRAG_MOVE', id: 'outer', to: { x: GRID * 10, y: GRID * 10 } });
     const dx = GRID * 10;
@@ -1202,7 +786,7 @@ describe('Frame: containment on move', () => {
 
   it('a frame with nothing inside moves by itself without error', () => {
     const f = frame('f1', 0, 0, GRID * 4, GRID * 4);
-    let state = vimState({ shapes: [f], connectors: [] });
+    let state = fresh({ shapes: [f], connectors: [] });
     state = reduce(state, { type: 'DRAG_START', id: 'f1' });
     state = reduce(state, { type: 'DRAG_MOVE', id: 'f1', to: { x: GRID * 3, y: GRID * 3 } });
     expect(state.doc.shapes[0]).toMatchObject({ x: GRID * 3, y: GRID * 3 });
@@ -1213,7 +797,7 @@ describe('Frame: delete leaves contents', () => {
   it('deleting a frame removes only the frame, never the shapes inside it', () => {
     const f: Shape = { id: 'f1', kind: 'frame', x: 0, y: 0, w: GRID * 10, h: GRID * 10, label: '' };
     const inner = rect('in', GRID * 2, GRID * 2, GRID * 2, GRID * 2);
-    let state = vimState({ shapes: [f, inner], connectors: [] });
+    let state = fresh({ shapes: [f, inner], connectors: [] });
     state = reduce(state, { type: 'DELETE_IDS', ids: ['f1'] });
     expect(state.doc.shapes.map((s) => s.id)).toEqual(['in']);
   });
@@ -1222,7 +806,7 @@ describe('Frame: delete leaves contents', () => {
 describe('Frame: SET_SHAPE_KIND conversion', () => {
   it('converting a flat-filled shape to frame keeps `filled` (frame interiors may now show a tint)', () => {
     const s: Shape = { ...rect('s1', 0, 0), filled: true };
-    let state = vimState({ shapes: [s], connectors: [] });
+    let state = fresh({ shapes: [s], connectors: [] });
     state = reduce(state, { type: 'SET_SHAPE_KIND', ids: ['s1'], kind: 'frame' });
     expect(state.doc.shapes[0].kind).toBe('frame');
     expect(state.doc.shapes[0].filled).toBe(true);
@@ -1230,7 +814,7 @@ describe('Frame: SET_SHAPE_KIND conversion', () => {
 
   it('converting to a non-frame kind keeps `filled` as-is', () => {
     const s: Shape = { ...rect('s1', 0, 0), filled: true };
-    let state = vimState({ shapes: [s], connectors: [] });
+    let state = fresh({ shapes: [s], connectors: [] });
     state = reduce(state, { type: 'SET_SHAPE_KIND', ids: ['s1'], kind: 'ellipse' });
     expect(state.doc.shapes[0].kind).toBe('ellipse');
     expect(state.doc.shapes[0].filled).toBe(true);
@@ -1240,7 +824,7 @@ describe('Frame: SET_SHAPE_KIND conversion', () => {
 describe('Frame: SET_FILLED', () => {
   it('sets `filled` on a frame (tint is purely visual, never affects hit-testing)', () => {
     const f: Shape = { id: 'f1', kind: 'frame', x: 0, y: 0, w: GRID * 10, h: GRID * 10, label: '' };
-    let state = vimState({ shapes: [f], connectors: [] });
+    let state = fresh({ shapes: [f], connectors: [] });
     state = reduce(state, { type: 'SET_FILLED', ids: ['f1'], filled: true });
     expect(state.doc.shapes[0].filled).toBe(true);
   });
@@ -1251,7 +835,7 @@ describe('DISTRIBUTE', () => {
     const a = rect('a', 0, 0, 10, 10);
     const b = rect('b', 30, 0, 10, 10);
     const c = rect('c', 100, 0, 10, 10);
-    let state = vimState({ shapes: [a, b, c], connectors: [] });
+    let state = fresh({ shapes: [a, b, c], connectors: [] });
     state = reduce(state, { type: 'DISTRIBUTE', ids: ['a', 'b', 'c'], axis: 'h' });
     expect(state.doc.shapes.find((s) => s.id === 'a')).toMatchObject({ x: 0 });
     expect(state.doc.shapes.find((s) => s.id === 'b')).toMatchObject({ x: 50 });
@@ -1267,7 +851,7 @@ describe('DISTRIBUTE', () => {
   it('shows a status message and no-ops when fewer than 3 shapes are selected', () => {
     const a = rect('a', 0, 0, 10, 10);
     const b = rect('b', 30, 0, 10, 10);
-    const state = vimState({ shapes: [a, b], connectors: [] });
+    const state = fresh({ shapes: [a, b], connectors: [] });
     const next = reduce(state, { type: 'DISTRIBUTE', ids: ['a', 'b'], axis: 'h' });
     expect(next.msg).toBe('select 3+ items to distribute');
     expect(next.doc).toEqual(state.doc);
@@ -1519,7 +1103,7 @@ describe('INSERT_FRAMEWORK', () => {
   });
 });
 
-describe('tool shortcuts (vim off)', () => {
+describe('tool shortcuts', () => {
   const press = (state: ReturnType<typeof initialState>, key: string) =>
     reduce(state, { type: 'KEY', key, ctrl: false });
 
@@ -1550,13 +1134,6 @@ describe('tool shortcuts (vim off)', () => {
     st = press(st, 'ArrowRight');
     expect(st.tool).toBe('select');
     expect(st.doc.shapes[0].x).toBeGreaterThan(100);
-  });
-
-  it('does not hijack the keys in vim mode, where they are the modal commands', () => {
-    const st = initialState(null, true);
-    const drawing = press(st, 'r');
-    expect(drawing.tool).toBe('select'); // unchanged
-    expect(drawing.mode).toBe('draw'); // vim's draw command still runs
   });
 });
 
@@ -1855,7 +1432,7 @@ describe('INSERT_SHAPE_AT: context-menu insert on empty canvas', () => {
     expect(st.doc.shapes[0].direction).toBe('up');
   });
 
-  it('drops into text entry in plain mode, but stays in normal mode under vim', () => {
+  it('drops into text entry', () => {
     const plain = reduce(initialState(empty, false), {
       type: 'INSERT_SHAPE_AT',
       kind: 'ellipse',
@@ -1864,20 +1441,10 @@ describe('INSERT_SHAPE_AT: context-menu insert on empty canvas', () => {
     expect(plain.mode).toBe('insert');
     expect(plain.editingId).toBe(plain.doc.shapes[0].id);
     expect(plain.editingIsNew).toBe(true);
-
-    const vim = reduce(initialState(empty, true), {
-      type: 'INSERT_SHAPE_AT',
-      kind: 'ellipse',
-      p: { x: 200, y: 200 },
-    });
-    expect(vim.mode).toBe('normal');
-    expect(vim.editingId).toBeNull();
-    // Recorded as a repeatable edit, so `.` stamps another one at the cursor.
-    expect(vim.lastEdit).toEqual({ kind: 'draw', shapeKind: 'ellipse', w: GRID * 10, h: GRID * 6 });
   });
 
-  it('ignores the vim cursor: two inserts at different points land where each was clicked', () => {
-    let st = reduce(initialState(empty, true), { type: 'INSERT_SHAPE_AT', kind: 'rect', p: { x: 0, y: 0 } });
+  it('ignores the cursor: two inserts at different points land where each was clicked', () => {
+    let st = reduce(initialState(empty, false), { type: 'INSERT_SHAPE_AT', kind: 'rect', p: { x: 0, y: 0 } });
     st = reduce(st, { type: 'INSERT_SHAPE_AT', kind: 'rect', p: { x: GRID * 40, y: GRID * 40 } });
     expect(st.doc.shapes.map((s) => s.x)).toEqual([-GRID * 5, GRID * 35]);
   });
@@ -1941,7 +1508,7 @@ describe('OPTIMIZE_IMAGES', () => {
       srcById: { a: 'x', b: 'y' },
       msg: 'done',
     });
-    const undone = reduce(st, { type: 'KEY', key: 'u', ctrl: false, shift: false });
+    const undone = reduce(st, { type: 'KEY', key: 'z', ctrl: true, shift: false });
     expect(undone.doc.shapes.map((s) => s.src)).toEqual(before.shapes.map((s) => s.src));
   });
 
@@ -1958,7 +1525,7 @@ describe('OPTIMIZE_IMAGES', () => {
 
 describe('SET_TEXT_ALIGN', () => {
   it('sets a shape alignment and stores center as the backwards-compatible default', () => {
-    let state = vimState({ shapes: [rect('s1', 0, 0)], connectors: [] });
+    let state = fresh({ shapes: [rect('s1', 0, 0)], connectors: [] });
     state = reduce(state, { type: 'SET_TEXT_ALIGN', ids: ['s1'], textAlign: 'right' });
     expect(state.doc.shapes[0].textAlign).toBe('right');
     state = reduce(state, { type: 'SET_TEXT_ALIGN', ids: ['s1'], textAlign: 'center' });
@@ -1967,7 +1534,7 @@ describe('SET_TEXT_ALIGN', () => {
 
   it('applies to shapes only when a mixed selection includes connectors', () => {
     const connector: Connector = { id: 'c1', from: { x: 0, y: 0 }, to: { x: 100, y: 100 }, label: '' };
-    let state = vimState({ shapes: [rect('s1', 0, 0)], connectors: [connector] });
+    let state = fresh({ shapes: [rect('s1', 0, 0)], connectors: [connector] });
     state = reduce(state, { type: 'SET_TEXT_ALIGN', ids: ['s1', 'c1'], textAlign: 'left' });
     expect(state.doc.shapes[0].textAlign).toBe('left');
     expect(state.doc.connectors[0]).toEqual(connector);
@@ -2075,14 +1642,8 @@ describe('COLLAB_DOC: adopting the room document', () => {
     expect(join(marqueeing, roomDoc()).marquee).toBeNull();
   });
 
-  it('keeps a command line or a search prompt open — neither one is bound to the doc', () => {
+  it('keeps a search prompt open — it isn\'t bound to the doc', () => {
     const room = roomDoc();
-    let cmd = reduce(mouseState(preJoinDoc()), { type: 'CMD_OPEN' });
-    cmd = reduce(cmd, { type: 'CMD_SET', text: 'w diagram' });
-    cmd = join(cmd, room);
-    expect(cmd.mode).toBe('command');
-    expect(cmd.cmd).toBe('w diagram');
-
     let search = reduce(mouseState(preJoinDoc()), { type: 'SEARCH_OPEN' });
     search = reduce(search, { type: 'SEARCH_SET', text: 'host' });
     search = join(search, room);
@@ -2091,7 +1652,7 @@ describe('COLLAB_DOC: adopting the room document', () => {
   });
 
   it('drops a hint jump and a context menu opened over the doc that just went away', () => {
-    const hinting = key(vimState(preJoinDoc()), 'f');
+    const hinting = key(fresh(preJoinDoc()), 'f');
     expect(hinting.hint).not.toBeNull();
     expect(join(hinting, roomDoc()).hint).toBeNull();
 
@@ -2186,7 +1747,7 @@ describe('COLLAB_OPS: a peer edit landing during a local session', () => {
   });
 
   it('drops hint badges for items a peer deleted', () => {
-    let state = key(vimState(localDoc()), 'f');
+    let state = key(fresh(localDoc()), 'f');
     expect(state.hint!.entries.map((e) => e.id).sort()).toEqual(['mine', 'other']);
     state = reduce(state, { type: 'COLLAB_OPS', ops: { shapes: [], connectors: [], deletes: ['other'] } });
     expect(state.mode).toBe('hint');
@@ -2194,14 +1755,14 @@ describe('COLLAB_OPS: a peer edit landing during a local session', () => {
   });
 
   it('leaves hint mode when the peer deletes every hinted shape', () => {
-    let state = key(vimState(localDoc()), 'f');
+    let state = key(fresh(localDoc()), 'f');
     state = reduce(state, { type: 'COLLAB_OPS', ops: { shapes: [], connectors: [], deletes: ['mine', 'other'] } });
     expect(state.hint).toBeNull();
     expect(state.mode).toBe('normal');
   });
 
   it('leaves an untouched hint alone, identity included', () => {
-    const state = key(vimState(localDoc()), 'f');
+    const state = key(fresh(localDoc()), 'f');
     const next = reduce(state, { type: 'COLLAB_OPS', ops: remoteAdd });
     expect(next.hint).toBe(state.hint);
     expect(next.mode).toBe('hint');
@@ -2655,10 +2216,8 @@ describe('selection never moves to something the user did not pick', () => {
   const click = (st: EditorState, id: string) => reduce(st, { type: 'CLICK', p: { x: 0, y: 0 }, id });
   const ids = (st: EditorState) => st.doc.shapes.map((s) => s.id);
 
-  it.each([true, false])('Delete leaves nothing selected, so a second one does nothing (vim: %s)', (vim) => {
-    let st = click(click(initialState(doc, vim), 'a'), 'b');
-    // Park vim's cursor on empty canvas: with nothing selected Delete means what's under it.
-    st = { ...st, cursor: { x: 2000, y: 2000 } };
+  it('Delete leaves nothing selected, so a second one does nothing', () => {
+    let st = click(click(fresh(doc), 'a'), 'b');
     st = key(st, 'Delete');
     expect(st.selectedIds).toEqual([]);
     expect(ids(key(st, 'Delete'))).toEqual(['a', 'c']);
@@ -2703,39 +2262,15 @@ describe('plain paste after a cut', () => {
   });
 });
 
-describe('vim cursor', () => {
-  const doc: Doc = { shapes: [rect('a', 0, 0), rect('b', 320, 0)], connectors: [] };
-  const at = (x: number, y: number, selectedIds: string[]): EditorState => ({
-    ...initialState(doc, true),
-    cursor: { x, y },
-    selectedIds,
-  });
-
-  it('d deletes what the cursor walked onto, not what was left behind', () => {
-    const st = key(at(320 - GRID, 32, ['a']), 'l');
-    expect(st.selectedIds).toEqual([]);
-    expect(key(st, 'd').doc.shapes.map((s) => s.id)).toEqual(['a']);
-  });
-
-  it('keeps the selection while moving inside it, and a multi-selection anywhere', () => {
-    expect(key(at(16, 32, ['a']), 'l').selectedIds).toEqual(['a']);
-    expect(key(at(160, 160, ['a', 'b']), 'l').selectedIds).toEqual(['a', 'b']);
-  });
-
-  it('Ctrl+Z / Ctrl+Y undo and redo', () => {
+describe('undo keys', () => {
+  it('Ctrl+Z, Ctrl+Y and Ctrl+R', () => {
+    const doc: Doc = { shapes: [rect('a', 0, 0)], connectors: [] };
     const ctrl = (st: EditorState, k: string) => reduce(st, { type: 'KEY', key: k, ctrl: true });
-    const gone = key(at(16, 32, ['a']), 'd');
+    const gone = key({ ...fresh(doc), selectedIds: ['a'] }, 'Delete');
     const back = ctrl(gone, 'z');
     expect(back.doc).toBe(doc);
     expect(ctrl(back, 'y').doc).toBe(gone.doc);
-  });
-
-  it('REVEAL_CURSOR scrolls only as far as needed', () => {
-    const screen = { screenW: 800, screenH: 600 };
-    const inside = at(400, 300, []);
-    expect(reduce(inside, { type: 'REVEAL_CURSOR', ...screen })).toBe(inside);
-    const st = reduce(at(900, 300, []), { type: 'REVEAL_CURSOR', ...screen });
-    expect(st.view).toEqual({ x: 800 - GRID * 2 - 900, y: 0, scale: 1 });
+    expect(ctrl(back, 'r').doc).toBe(gone.doc);
   });
 });
 
@@ -2828,17 +2363,14 @@ describe('Alt+hjkl', () => {
     expect(step(plain(grouped, ['a']), 'right').selectedIds).toEqual(['b', 'far']);
   });
 
-  it('grows a connected shape and starts writing in it, vim on or off', () => {
-    for (const vim of [false, true]) {
-      const start = { ...initialState(doc, vim), selectedIds: ['below'] };
-      const st = reduce(start, { type: 'GROW_SIDE', side: 'right' });
-      expect(st.mode).toBe('insert');
-      const grown = findShape(st.doc, st.editingId!)!;
-      expect(grown.x).toBeGreaterThan(GRID * 5);
-      expect(st.doc.connectors[0]).toMatchObject({ from: { shapeId: 'below' }, to: { shapeId: grown.id } });
-      const done = reduce(st, { type: 'INSERT_COMMIT', label: '次' });
-      expect(reduce(done, { type: 'UNDO' }).doc).toBe(doc);
-    }
+  it('grows a connected shape and starts writing in it', () => {
+    const st = reduce(plain(doc, ['below']), { type: 'GROW_SIDE', side: 'right' });
+    expect(st.mode).toBe('insert');
+    const grown = findShape(st.doc, st.editingId!)!;
+    expect(grown.x).toBeGreaterThan(GRID * 5);
+    expect(st.doc.connectors[0]).toMatchObject({ from: { shapeId: 'below' }, to: { shapeId: grown.id } });
+    const done = reduce(st, { type: 'INSERT_COMMIT', label: '次' });
+    expect(reduce(done, { type: 'UNDO' }).doc).toBe(doc);
   });
 
   it('needs a shape to grow from', () => {

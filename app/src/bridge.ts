@@ -158,7 +158,7 @@ export function hostDocChanged(content: string): Promise<boolean> {
   return call('hostDocChanged', { content });
 }
 
-/** Ask the host to persist the document - Pochi's Save / `:w` / Ctrl+S in host-doc mode. */
+/** Ask the host to persist the document - Pochi's Save / `/w` / Ctrl+S in host-doc mode. */
 export function hostSave(content: string): Promise<boolean> {
   return call('hostSave', { content });
 }

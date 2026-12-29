@@ -160,7 +160,7 @@ function FileMenu({
         </>
       )}
       <button onClick={run(onSave)} title=":w / Ctrl+S">Save</button>
-      <button onClick={run(onExportSvg)} title=":svg">Export SVG</button>
+      <button onClick={run(onExportSvg)} title="/svg">Export SVG</button>
       <button onClick={run(onExportExcalidraw)} title=":export excalidraw — .excalidraw として書き出す">
         Export Excalidraw
       </button>
@@ -267,13 +267,7 @@ export function Toolbar({
           className={`icon-btn${state.tool === tool ? ' active' : ''}${state.tool === tool && state.toolLocked ? ' locked' : ''}`}
           onClick={() => dispatch({ type: 'SET_TOOL', tool })}
           onDoubleClick={() => dispatch({ type: 'SET_TOOL', tool, lock: ONE_SHOT.has(tool) })}
-          // The key hints are shown only with vim off, which is where TOOL_KEYS applies — in
-          // vim mode those same letters are the modal draw commands, not tool switches.
-          title={
-            state.vim
-              ? `${name} — ${desc}${ONE_SHOT.has(tool) ? LOCK_HINT : ''}`
-              : `${name} (${TOOL_KEYS[tool].join(' / ')}) — ${desc}${ONE_SHOT.has(tool) ? LOCK_HINT : ''}`
-          }
+          title={`${name} (${TOOL_KEYS[tool].join(' / ')}) — ${desc}${ONE_SHOT.has(tool) ? LOCK_HINT : ''}`}
         >
           {icon}
         </button>
@@ -296,7 +290,7 @@ export function Toolbar({
         <TextBarIcon />
       </button>
       <span className="sep" />
-      <button className="icon-btn" onClick={() => dispatch({ type: 'UNDO' })} title="Undo (u / Ctrl+Z)">
+      <button className="icon-btn" onClick={() => dispatch({ type: 'UNDO' })} title="Undo (Ctrl+Z)">
         ↶
       </button>
       <button className="icon-btn" onClick={() => dispatch({ type: 'REDO' })} title="Redo (Ctrl+R / Ctrl+Y)">
@@ -313,7 +307,7 @@ export function Toolbar({
       <button
         className="icon-btn"
         onClick={() => dispatch({ type: 'TIDY' })}
-        title="自動整形 — 矢印の向きに沿って並べ直す。選択範囲だけ、未選択なら全体 (:tidy)"
+        title="自動整形 — 矢印の向きに沿って並べ直す。選択範囲だけ、未選択なら全体 (/tidy)"
         aria-label="自動整形"
       >
         <TidyIcon />
@@ -322,7 +316,7 @@ export function Toolbar({
       <button
         className="png-copy-btn"
         onClick={onCopyPng}
-        title="PNGコピー — 選択範囲を画像としてコピー。未選択時は全体 (:png / Ctrl+Alt+C)"
+        title="PNGコピー — 選択範囲を画像としてコピー。未選択時は全体 (/png / Ctrl+Alt+C)"
         aria-label="PNGとしてコピー"
       >
         <PngCopyIcon />
@@ -344,19 +338,19 @@ export function Toolbar({
           collab
             ? `共同編集中 (room: ${collab.roomId}, 他${collab.peers}人, ${
                 collab.locked ? 'パスワードあり' : 'パスワードなし'
-              }) — クリックで終了 (:collab off)`
-            : '共同編集を開始 — パスワードあり/なしを選んでP2Pルームを作り、URLをコピーする (:collab)'
+              }) — クリックで終了 (/collab off)`
+            : '共同編集を開始 — パスワードあり/なしを選んでP2Pルームを作り、URLをコピーする (/collab)'
         }
       >
         {collab ? `👥${collab.locked ? '🔒' : ''} ${collab.peers + 1}` : '👥'}
       </button>
-      <button className="icon-btn" onClick={onToggleTheme} title="画面と書き出しのテーマを切替 (:theme)。書き出しのみ変えるなら :svg dark / :png light">
+      <button className="icon-btn" onClick={onToggleTheme} title="画面と書き出しのテーマを切替 (/theme)。書き出しのみ変えるなら /svg dark / /png light">
         {theme === 'dark' ? '🌙' : '☀'}
       </button>
       <button
         className={state.vim ? 'vim-on' : ''}
         onClick={() => setVim(!state.vim)}
-        title={`Vim キーバインド: ${state.vim ? 'ON' : 'OFF'} (:vim on / :vim off)`}
+        title={`文字を編集するときにVimのキーを使う: ${state.vim ? 'ON' : 'OFF'} (/vim on・/vim off)。図形の操作は変わらない`}
       >
         Vim
       </button>

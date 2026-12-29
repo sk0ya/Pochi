@@ -144,7 +144,7 @@ export const FRAME_LABEL_PAD_Y = 8;
 export const FRAME_LABEL_ZONE_W = 160;
 export const FRAME_LABEL_ZONE_H = 28;
 /** Width of the clickable/draggable band around a frame's border, in world units — the right
- * measure for the (world-space) vim cursor. A pointer aims in *screen* pixels instead, so the
+ * measure for the (world-space) cursor. A pointer aims in *screen* pixels instead, so the
  * mouse paths scale this by 1/view.scale and pass it as the `band` argument below, keeping the
  * band the same physical width to grab at any zoom (see Canvas.tsx). */
 export const FRAME_BORDER_BAND = 10;

@@ -478,7 +478,7 @@ export function ContextMenu({
         <>
           {/* Right-clicking bare canvas used to offer paste and nothing else, so putting a
             * shape down meant a trip to the toolbar. Everything here lands at the clicked
-            * point rather than at the vim cursor. */}
+            * point rather than at the last place clicked. */}
           <div className="context-label">挿入</div>
           <div className="direction-row">
             {SHAPE_KINDS.map(([kind, icon, title]) => (

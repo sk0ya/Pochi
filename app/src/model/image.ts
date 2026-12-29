@@ -32,7 +32,7 @@ export const IMAGE_STORE_QUALITY = 0.9;
  *
  * The point is that "smaller at all" is too weak a test for a *lossy* step. Re-compressing an
  * image that has already been through here shaves a few percent off while spending another
- * generation of quality — so with a bare `<` comparison, running `:optimize` repeatedly would
+ * generation of quality — so with a bare `<` comparison, running `/optimize` repeatedly would
  * degrade the same images every time and never report itself as finished. Requiring a
  * double-digit saving makes the operation converge: a full-resolution original clears it by a
  * mile (90%+), and a second pass over the result cannot clear it at all. */
@@ -78,7 +78,7 @@ export function shouldReencodeImage(src: string): boolean {
 }
 
 /** Size at which a single stored bitmap is taken as evidence the document predates (or
- * otherwise escaped) the insert-time re-encode, so opening it is worth a `:optimize` hint.
+ * otherwise escaped) the insert-time re-encode, so opening it is worth a `/optimize` hint.
  *
  * Applied per image rather than to their total, which is what keeps the hint from nagging: a
  * bitmap that has been through `encodeImageForStorage` is capped at 1280px and lands far

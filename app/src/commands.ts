@@ -1,4 +1,4 @@
-/** The commands, as run from the text bar (`/svg`) and vim's command line (`:svg`) alike. The
+/** The commands, as run from the text bar (`/svg`). The
  * table itself is built in App.tsx, where what they do lives; this is what's needed to find one
  * and to suggest them while typing. */
 export interface Command {
@@ -17,9 +17,9 @@ export function findCommand(table: Command[], name: string): Command | undefined
   return table.find((c) => c.names.includes(name));
 }
 
-export function usage(c: Command, prefix: string): string {
+export function usage(c: Command): string {
   const rest = c.options ? ` [${c.options.join('|')}]` : c.arg ? ` ${c.arg}` : '';
-  return `usage: ${prefix}${c.names[0]}${rest}`;
+  return `usage: /${c.names[0]}${rest}`;
 }
 
 /** The text after the slash if `text` is a command being typed, else null. A line that goes on
@@ -34,14 +34,14 @@ export function slashText(table: Command[], text: string): string | null {
 }
 
 export interface Suggestion {
-  /** What the line becomes when it's taken, without the prefix. */
+  /** What the line becomes when it's taken, without the slash. */
   text: string;
   /** What's shown for it, if there's more to say than `text`. */
   hint?: string;
   desc: string;
 }
 
-/** What `line` (without its prefix) could go on to be. */
+/** What `line` (without its slash) could go on to be. */
 export function suggest(table: Command[], line: string): Suggestion[] {
   const [name, ...args] = line.split(/\s+/);
   if (args.length) {
