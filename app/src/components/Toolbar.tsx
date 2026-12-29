@@ -34,6 +34,15 @@ function HandIcon() {
   );
 }
 
+function TextBarIcon() {
+  return (
+    <svg className="toolbar-action-icon" viewBox="0 0 20 20" aria-hidden="true">
+      <rect x="2.25" y="3.25" width="15.5" height="13.5" rx="2" />
+      <path d="m5.500 7.500 2.500 2.500-2.500 2.500M10 13h4.500" />
+    </svg>
+  );
+}
+
 function TidyIcon() {
   return (
     <svg className="toolbar-action-icon" viewBox="0 0 20 20" aria-hidden="true">
@@ -178,6 +187,8 @@ export function Toolbar({
   recentFiles,
   onOpenRecent,
   onRemoveRecent,
+  textBarOpen,
+  onToggleTextBar,
   canOpenFiles,
   collab,
   onToggleCollab,
@@ -200,6 +211,8 @@ export function Toolbar({
   recentFiles: RecentFile[];
   onOpenRecent: (path: string) => void;
   onRemoveRecent: (path: string) => void;
+  textBarOpen: boolean;
+  onToggleTextBar: () => void;
   /** See FileMenu: false hides New/Open/recent because the host chooses the file. */
   canOpenFiles: boolean;
   /** Active collab room, if any; `peers` counts the *other* participants, and `locked`
@@ -259,6 +272,14 @@ export function Toolbar({
         aria-label="画像を追加"
       >
         <ImageAddIcon />
+      </button>
+      <button
+        className={`icon-btn${textBarOpen ? ' active' : ''}`}
+        onClick={onToggleTextBar}
+        title="文字で描く — 画面の下に入力欄を出す。「受付 -> 審査」、箇条書き、Mermaid、/ でコマンド (Ctrl+K)"
+        aria-label="文字で描く"
+      >
+        <TextBarIcon />
       </button>
       <span className="sep" />
       <button className="icon-btn" onClick={() => dispatch({ type: 'UNDO' })} title="Undo (u / Ctrl+Z)">

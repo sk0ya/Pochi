@@ -48,6 +48,8 @@ import type { AppliedOps } from '../collab/sync';
 import { classifyStroke, strokeToFreedraw } from '../model/sketch';
 import type { AlignEdge, DistributeAxis } from '../model/doc';
 import { buildBoard, findFramework } from '../model/frameworks';
+import { buildDiagram } from '../model/diagramBuild';
+import type { TextGraph } from '../model/diagramText';
 import { neighbour, spotBeside, tidyDoc } from '../model/layout';
 import type { FlowDir } from '../model/layout';
 import { findTemplate } from '../model/templates';
@@ -344,6 +346,8 @@ export type Action =
   | { type: 'RESET_ZOOM'; center: Pt }
   | { type: 'FIT'; screenW: number; screenH: number }
   | { type: 'REVEAL_CURSOR'; screenW: number; screenH: number }
+  /** Brings the selection into sight, zooming out if it's too big; leaves the view if it's there. */
+  | { type: 'REVEAL_SELECTION'; screenW: number; screenH: number }
   | { type: 'CENTER'; screenW: number; screenH: number; onlyIfOffscreen?: boolean }
   | { type: 'UNDO' }
   | { type: 'REDO' }
@@ -373,6 +377,8 @@ export type Action =
   | { type: 'REORDER'; ids: string[]; dir: ReorderDir }
   | { type: 'ALIGN'; ids: string[]; edge: AlignEdge }
   | { type: 'DISTRIBUTE'; ids: string[]; axis: DistributeAxis }
+  /** Adds a diagram written as text. `view` is the visible part of the canvas. */
+  | { type: 'ADD_DIAGRAM'; graph: TextGraph; view: { x: number; y: number; w: number; h: number } }
   /** Lines the selection (or everything) up along its arrows. */
   | { type: 'TIDY'; dir?: FlowDir }
   | { type: 'DUPLICATE' }
@@ -2410,6 +2416,28 @@ function reduceCore(state: EditorState, action: Action): EditorState {
       return dx || dy ? { ...state, view: { scale, x: x + dx, y: y + dy } } : state;
     }
 
+    case 'REVEAL_SELECTION': {
+      const link = findConnector(state.doc, state.selectedIds[0] ?? '');
+      const b = bboxOf(state.doc, state.selectedIds) ?? (link && { ...connectorLabelPos(state.doc, link), w: 0, h: 0 });
+      if (!b) return state;
+      const m = GRID * 2;
+      const { x, y, scale } = state.view;
+      const left = b.x * scale + x;
+      const top = b.y * scale + y;
+      const fits =
+        left >= m && top >= m && left + b.w * scale <= action.screenW - m && top + b.h * scale <= action.screenH - m;
+      if (fits) return state;
+      const s = Math.max(0.2, Math.min(scale, (action.screenW - m * 2) / Math.max(b.w, 1), (action.screenH - m * 2) / Math.max(b.h, 1)));
+      return {
+        ...state,
+        view: {
+          scale: s,
+          x: action.screenW / 2 - (b.x + b.w / 2) * s,
+          y: action.screenH / 2 - (b.y + b.h / 2) * s,
+        },
+      };
+    }
+
     case 'CENTER': {
       // `onlyIfOffscreen` is the view-follow for a `w`/`b` jump: it re-centers only when the
       // cursor would otherwise land outside the viewport. Centering on every hop would make the
@@ -2728,6 +2756,21 @@ function reduceCore(state: EditorState, action: Action): EditorState {
       if (action.ids.length < 3) return { ...state, msg: 'select 3+ items to distribute' };
       const msg = action.axis === 'h' ? '横に等間隔' : '縦に等間隔';
       return commit(state, distributeShapes(state.doc, action.ids, action.axis), { msg });
+    }
+
+    case 'ADD_DIAGRAM': {
+      const built = buildDiagram(state.doc, action.graph, action.view);
+      if (!built) return { ...state, msg: 'どれもすでに描かれています' };
+      const shapes = built.doc.shapes.length - state.doc.shapes.length;
+      const arrows = built.doc.connectors.length - state.doc.connectors.length;
+      const said = [shapes && `図形${shapes}個`, arrows && `矢印${arrows}本`].filter(Boolean).join('、');
+      return commit(state, built.doc, {
+        selectedIds: built.ids,
+        activeId: null,
+        enteredGroup: null,
+        count: '',
+        msg: `${said}を追加`,
+      });
     }
 
     case 'TIDY': {

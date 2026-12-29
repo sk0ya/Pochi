@@ -1547,3 +1547,115 @@ img.icon-preview {
   opacity: 0.5;
   cursor: default;
 }
+
+/* text bar: a diagram written as text, and slash commands */
+.textbar {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 7px 10px;
+  background: var(--panel);
+  border-top: 1px solid var(--border);
+}
+
+.textbar-input {
+  flex: 1;
+  min-width: 0;
+  max-height: 40vh;
+  padding: 5px 9px;
+  resize: none;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  outline: none;
+  background: var(--bg);
+  color: var(--text);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.textbar-input:focus {
+  border-color: var(--accent);
+}
+
+.textbar-input::placeholder {
+  color: var(--muted);
+}
+
+.textbar-keys {
+  padding-top: 7px;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.textbar-close {
+  margin-top: 4px;
+  padding: 3px 7px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.textbar-close:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.textbar-list {
+  position: absolute;
+  left: 10px;
+  bottom: calc(100% + 4px);
+  z-index: 20;
+  width: min(560px, calc(100% - 20px));
+  max-height: min(340px, 50vh);
+  margin: 0;
+  padding: 4px;
+  overflow-y: auto;
+  list-style: none;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
+}
+
+.textbar-list li {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  padding: 5px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.textbar-list li.picked {
+  background: var(--active-bg);
+  color: var(--active-text);
+}
+
+.textbar-name,
+.textbar-args {
+  font-family: ui-monospace, Consolas, monospace;
+  white-space: nowrap;
+}
+
+.textbar-args {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.textbar-desc {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: right;
+}
+
+@media (max-width: 760px) {
+  .textbar-keys {
+    display: none;
+  }
+}

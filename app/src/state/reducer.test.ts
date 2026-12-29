@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { initialState, reduce, TOOL_KEYS } from './reducer';
 import type { EditorState } from './reducer';
 import { connectorPath, findShape, inscribedBox, labelBox, labelCenter, labelMaxWidth, shapeAt, wrapLabel } from '../model/doc';
+import { parseDiagram } from '../model/diagramText';
 import { applyOps, SyncEngine } from '../collab/sync';
 import type { SyncOps } from '../collab/sync';
 import type { Connector, Doc, Pt, Shape } from '../model/types';
@@ -2803,5 +2804,30 @@ describe('Alt+hjkl', () => {
 
   it('needs a shape to grow from', () => {
     expect(reduce(plain(doc), { type: 'GROW_SIDE', side: 'right' }).doc).toBe(doc);
+  });
+});
+
+describe('ADD_DIAGRAM', () => {
+  const view = { x: 0, y: 0, w: 1000, h: 700 };
+  const add = (st: EditorState, text: string) => {
+    const graph = parseDiagram(text);
+    if ('error' in graph) throw new Error(graph.error);
+    return reduce(st, { type: 'ADD_DIAGRAM', graph, view });
+  };
+
+  it('adds and selects the diagram as one undo step', () => {
+    const empty = plain({ shapes: [], connectors: [] });
+    const st = add(empty, 'a -> b -> c');
+    expect(st.selectedIds).toEqual(st.doc.shapes.map((s) => s.id));
+    expect(st.msg).toBe('図形3個、矢印2本を追加');
+    expect(reduce(st, { type: 'UNDO' }).doc).toBe(empty.doc);
+    expect(add(st, 'a -> b').undo).toBe(st.undo);
+  });
+
+  it('REVEAL_SELECTION moves the view only when it has to', () => {
+    const st = add(plain({ shapes: [], connectors: [] }), 'a -> b');
+    expect(reduce(st, { type: 'REVEAL_SELECTION', screenW: 1000, screenH: 700 })).toBe(st);
+    const small = reduce(st, { type: 'REVEAL_SELECTION', screenW: 200, screenH: 200 });
+    expect(small.view.scale).toBeLessThan(1);
   });
 });

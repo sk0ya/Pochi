@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import {
   downloadFile,
   hasOp,
@@ -14,6 +14,8 @@ import {
   saveFileDialog,
   writeFile,
 } from './bridge';
+import { findCommand, usage } from './commands';
+import type { Command } from './commands';
 import { CollabSession } from './collab/session';
 import { fetchIceServers } from './collab/ice';
 import { ActivityBar } from './components/ActivityBar';
@@ -32,12 +34,14 @@ import { FrameworkSidebar } from './components/FrameworkSidebar';
 import { RemoteCursors } from './components/RemoteCursors';
 import { StatusBar } from './components/StatusBar';
 import { TemplateSidebar } from './components/TemplateSidebar';
+import { TextBar } from './components/TextBar';
 import { TextEditOverlay } from './components/TextEditOverlay';
 import { Toolbar } from './components/Toolbar';
 import { docToExcalidraw, excalidrawToDoc } from './excalidraw';
 import { flowKey, isArmedEditor, isTextEntry } from './dom';
 import * as library from './library';
 import type { LibraryEntry, LibraryIndex } from './library';
+import { parseDiagram } from './model/diagramText';
 import { findShape, subsetDoc } from './model/doc';
 import { encodeImageForStorage, heavyImageShapes, shouldReencodeImage } from './model/image';
 import { exportBackground, exportSvg, exportViewport } from './model/svg';
@@ -1228,89 +1232,130 @@ export default function App() {
     await addImageFromDataUrl(picked.dataUrl, at);
   }, [addImageFromDataUrl]);
 
-  const runCommand = useCallback(
-    async (raw: string) => {
-      dispatch({ type: 'CMD_CLOSE' });
-      const text = raw.trim();
-      if (!text) return;
-      const [cmd, ...rest] = text.split(/\s+/);
-      switch (cmd) {
-        case 'w':
-        case 'write':
-          await save(rest[0]);
-          break;
-        case 'wq':
-          await save(rest[0]);
-          window.close();
-          break;
-        case 'o':
-        case 'e':
-        case 'open':
-          await open();
-          break;
-        case 'svg':
-        case 'png': {
-          const theme = parseExportTheme(rest[0]);
-          if (theme === null) dispatch({ type: 'MSG', msg: `usage: :${cmd} [light|dark]` });
-          else if (cmd === 'svg') await doExportSvg(theme);
-          else await doCopyPng(theme);
-          break;
-        }
-        case 'tidy':
-          if (rest[0] === undefined || rest[0] === 'right' || rest[0] === 'down') dispatch({ type: 'TIDY', dir: rest[0] });
-          else dispatch({ type: 'MSG', msg: 'usage: :tidy [right|down]' });
-          break;
-        case 'share':
-          await doShare();
-          break;
-        case 'optimize':
-          await doOptimize();
-          break;
-        case 'collab':
-          if (rest[0] === 'off') leaveCollab();
-          else if (rest[0] === undefined) await startCollab();
-          else dispatch({ type: 'MSG', msg: 'usage: :collab [off]' });
-          break;
-        case 'export': {
-          if (rest[0] === 'excalidraw') {
-            await doExportExcalidraw();
-            break;
-          }
-          const theme = parseExportTheme(rest[1]);
-          if ((rest[0] !== 'svg' && rest[0] !== 'png') || theme === null) {
-            dispatch({ type: 'MSG', msg: 'usage: :export svg|png [light|dark] | :export excalidraw' });
-          } else if (rest[0] === 'svg') await doExportSvg(theme);
-          else await doCopyPng(theme);
-          break;
-        }
-        case 'new':
-        case 'clear':
-          requestNew();
-          break;
-        case 'vim':
-          dispatch({
-            type: 'SET_VIM',
-            on: rest[0] ? rest[0] === 'on' : !stateRef.current.vim,
-          });
-          break;
-        case 'theme':
-          if (rest[0] === undefined) setTheme((t) => (t === 'light' ? 'dark' : 'light'));
-          else if (rest[0] === 'light' || rest[0] === 'dark') setTheme(rest[0]);
-          else dispatch({ type: 'MSG', msg: 'usage: :theme [light|dark]' });
-          break;
-        case 'q':
-        case 'quit':
-          window.close();
-          break;
-        case 'h':
-        case 'help':
+  const [textBar, setTextBar] = useState<{ slash: boolean } | null>(null);
+  const closeTextBar = useCallback(() => {
+    setTextBar(null);
+    // Back to the canvas — to the armed editor if a shape is selected, so typing into it works.
+    setTimeout(() => document.querySelector<HTMLTextAreaElement>('.canvas-wrap .text-edit')?.focus({ preventScroll: true }));
+  }, []);
+
+  /** Every command there is, for the text bar's `/` and vim's `:` both. */
+  const commands = useMemo((): Command[] => {
+    const themes = ['light', 'dark'];
+    /** Runs an export with its optional theme argument (see parseExportTheme). */
+    const themed = (arg: string | undefined, run: (theme?: ExportTheme) => Promise<void>) => {
+      const theme = parseExportTheme(arg);
+      return theme === null ? false : run(theme);
+    };
+    return [
+      {
+        names: ['tidy'],
+        options: ['right', 'down'],
+        desc: '矢印の向きに沿って並べ直す(選択範囲、なければ全体)',
+        run: ([dir]) => {
+          if (dir !== undefined && dir !== 'right' && dir !== 'down') return false;
+          dispatch({ type: 'TIDY', dir });
+        },
+      },
+      { names: ['fit'], desc: '全体を画面に収める', run: () => dispatch({ type: 'FIT', ...viewport() }) },
+      { names: ['svg'], options: themes, desc: 'SVGで書き出す', run: ([theme]) => themed(theme, doExportSvg) },
+      { names: ['png'], options: themes, desc: 'PNGでコピー(選択範囲、なければ全体)', run: ([theme]) => themed(theme, doCopyPng) },
+      {
+        names: ['export'],
+        options: ['svg', 'png', 'excalidraw'],
+        desc: '形式を選んで書き出す',
+        run: ([format, theme]) => {
+          if (format === 'excalidraw') return doExportExcalidraw();
+          if (format === 'svg') return themed(theme, doExportSvg);
+          return format === 'png' ? themed(theme, doCopyPng) : false;
+        },
+      },
+      { names: ['share'], desc: '共有URLをコピー', run: doShare },
+      { names: ['save', 'w', 'write'], arg: '[名前]', desc: '保存', run: ([name]) => save(name) },
+      { names: ['open', 'o', 'e'], desc: 'ファイルを開く', run: open },
+      { names: ['new', 'clear'], desc: '新しい図面', run: requestNew },
+      {
+        names: ['theme'],
+        options: themes,
+        desc: '画面のテーマを切り替える',
+        run: ([to]) => {
+          if (to === undefined) setTheme((t) => (t === 'light' ? 'dark' : 'light'));
+          else if (to === 'light' || to === 'dark') setTheme(to);
+          else return false;
+        },
+      },
+      {
+        names: ['collab'],
+        options: ['off'],
+        desc: '共同編集を始める / やめる',
+        run: ([off]) => {
+          if (off === 'off') leaveCollab();
+          else if (off === undefined) return startCollab();
+          else return false;
+        },
+      },
+      { names: ['optimize'], desc: '画像を縮小して図面を軽くする', run: doOptimize },
+      {
+        names: ['vim'],
+        options: ['on', 'off'],
+        desc: 'vimモードを切り替える',
+        run: ([to]) => dispatch({ type: 'SET_VIM', on: to ? to === 'on' : !stateRef.current.vim }),
+      },
+      {
+        names: ['help', 'h'],
+        desc: '使い方',
+        run: () => {
+          // Out of the bar, so that Esc closes the help.
+          closeTextBar();
           dispatch({ type: 'TOGGLE_HELP' });
-          break;
-        default:
-          dispatch({ type: 'MSG', msg: `unknown command: ${cmd}` });
-      }
+        },
+      },
+      {
+        names: ['wq'],
+        arg: '[名前]',
+        desc: '保存して終了',
+        run: async ([name]) => {
+          await save(name);
+          window.close();
+        },
+      },
+      { names: ['q', 'quit'], desc: '終了', run: () => window.close() },
+    ];
+  }, [save, open, requestNew, doExportSvg, doExportExcalidraw, doCopyPng, doShare, doOptimize, startCollab, leaveCollab, closeTextBar, viewport]);
+
+  const runLine = useCallback(
+    async (raw: string, prefix: string) => {
+      const [name, ...args] = raw.trim().split(/\s+/);
+      if (!name) return;
+      const command = findCommand(commands, name);
+      if (!command) dispatch({ type: 'MSG', msg: `unknown command: ${name}` });
+      else if ((await command.run(args)) === false) dispatch({ type: 'MSG', msg: usage(command, prefix) });
     },
-    [save, open, requestNew, doExportSvg, doExportExcalidraw, doCopyPng, doShare, doOptimize, startCollab, leaveCollab],
+    [commands],
+  );
+  const runCommand = useCallback(
+    (raw: string) => {
+      dispatch({ type: 'CMD_CLOSE' });
+      void runLine(raw, ':');
+    },
+    [runLine],
+  );
+
+  const drawText = useCallback(
+    (text: string): boolean => {
+      const graph = parseDiagram(text);
+      if ('error' in graph) {
+        dispatch({ type: 'MSG', msg: graph.error });
+        return false;
+      }
+      dispatch({ type: 'ADD_DIAGRAM', graph, view: visibleRect() });
+      dispatch({ type: 'REVEAL_SELECTION', ...viewport() });
+      if (graph.skipped.length) {
+        dispatch({ type: 'MSG', msg: `${graph.skipped.length}行は読めませんでした: ${graph.skipped[0]}` });
+      }
+      return true;
+    },
+    [viewport, visibleRect],
   );
 
   /** Alt+hjkl / Alt+Shift+hjkl (see flowKey). */
@@ -1467,6 +1512,17 @@ export default function App() {
         dispatch({ type: 'SEARCH_OPEN' });
         return;
       }
+      // Vim's own `/` is a label search; without it, `/` starts a command.
+      if (!s.vim && s.mode === 'normal' && (e.key === '/' || e.key === '／') && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        e.preventDefault();
+        setTextBar({ slash: true });
+        return;
+      }
+      if (e.ctrlKey && e.key === 'k' && s.mode === 'normal') {
+        e.preventDefault();
+        setTextBar({ slash: false });
+        return;
+      }
       if (e.ctrlKey && e.key === '0') {
         e.preventDefault();
         dispatch({ type: 'RESET_ZOOM', center: viewportCenter() });
@@ -1605,6 +1661,8 @@ export default function App() {
         recentFiles={isDesktop ? recentFiles : []}
         onOpenRecent={(path) => void openRecent(path)}
         onRemoveRecent={removeRecentFile}
+        textBarOpen={!!textBar}
+        onToggleTextBar={() => (textBar ? closeTextBar() : setTextBar({ slash: false }))}
         canOpenFiles={!hostOwnsDoc}
         collab={collabRoom ? { ...collabRoom, peers: collabPeers.length } : null}
         onToggleCollab={() => {
@@ -1657,6 +1715,13 @@ export default function App() {
           <ContextMenu state={state} dispatch={dispatch} onInsertImage={(at) => void importImage(at)} />
         </div>
       </div>
+      <TextBar
+        open={textBar}
+        commands={commands}
+        onDraw={drawText}
+        onCommand={(line) => void runLine(line, '/')}
+        onClose={closeTextBar}
+      />
       <StatusBar
         state={state}
         dispatch={dispatch}

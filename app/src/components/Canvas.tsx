@@ -1755,6 +1755,8 @@ export function Canvas({
         画面を動かすにはホイールか Space+ドラッグ
         <br />
         {vim ? 'r 四角 / e 楕円 / a 矢印 / t テキスト' : '図形の縁の緑の点から、次の図形や矢印へ'}
+        <br />
+        {vim ? 'Ctrl+K' : '/'} で文字から描く(受付 -&gt; 審査 -&gt; 承認)
       </div>
     )}
     <svg

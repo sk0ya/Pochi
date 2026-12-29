@@ -294,16 +294,13 @@ function layoutPart(nodes: LayoutNode[], ids: number[], links: FlowEdge[], right
 }
 
 /** The edges with the ones that close a cycle turned around, so there's a first step to start
- * from. Walks from the boxes nothing points at, else from the one furthest up the flow. */
+ * from. Walks from the box furthest up the flow (or written first): going by what has nothing
+ * pointing at it instead would let a side note feeding into a loop decide where the loop starts. */
 function breakCycles(nodes: { m: number }[], edges: FlowEdge[]): FlowEdge[] {
   const out: number[][] = nodes.map(() => []);
-  const incoming = nodes.map(() => 0);
-  edges.forEach((e, i) => {
-    out[e.a].push(i);
-    incoming[e.b]++;
-  });
+  edges.forEach((e, i) => out[e.a].push(i));
   const starts = nodes.map((_, i) => i);
-  starts.sort((a, b) => Number(incoming[a] > 0) - Number(incoming[b] > 0) || nodes[a].m - nodes[b].m || a - b);
+  starts.sort((a, b) => nodes[a].m - nodes[b].m || a - b);
   const state = nodes.map(() => 0); // 0 = new, 1 = on the current path, 2 = done
   const back = new Set<number>();
   for (const s of starts) {
@@ -619,6 +616,15 @@ function flowDir(steps: Array<[Unit, Unit]>): FlowDir {
   const x = Math.abs(agreeX);
   const y = Math.abs(agreeY);
   return x > y || (x === y && farX >= farY) ? 'right' : 'down';
+}
+
+/** The way `doc`'s arrows run, or null if it has none between shapes. */
+export function docFlow(doc: Doc): FlowDir | null {
+  const steps = doc.connectors.flatMap((c): Array<[Unit, Unit]> => {
+    const [a, b] = flowEnds(c).map((id) => (id ? findShape(doc, id) : undefined));
+    return a && b && a !== b ? [[{ ...a, ids: [] }, { ...b, ids: [] }]] : [];
+  });
+  return steps.length ? flowDir(steps) : null;
 }
 
 /**
