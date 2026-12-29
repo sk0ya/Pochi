@@ -239,8 +239,10 @@ export interface EditorState {
   showHelp: boolean;
   view: View;
   fileName: string | null;
-  /** Right-click context menu: screen position to render at, world point for context, target under cursor. */
-  contextMenu: { screen: Pt; world: Pt; id?: string } | null;
+  /** Right-click context menu: screen position to render at, world point for context, target under cursor.
+   * `picker` is the compact variant a plain click on empty canvas opens: just the shapes that
+   * can be inserted there. One field for both, so everything that dismisses one dismisses the other. */
+  contextMenu: { screen: Pt; world: Pt; id?: string; picker?: boolean } | null;
 }
 
 export type Action =
@@ -348,7 +350,7 @@ export type Action =
   | { type: 'GROUP' }
   | { type: 'UNGROUP' }
   | { type: 'TOGGLE_GROUP' }
-  | { type: 'CONTEXT_MENU_OPEN'; screen: Pt; world: Pt; id?: string }
+  | { type: 'CONTEXT_MENU_OPEN'; screen: Pt; world: Pt; id?: string; picker?: boolean }
   | { type: 'CONTEXT_MENU_CLOSE' };
 
 const DEFAULT_W = GRID * 10;
@@ -2733,7 +2735,7 @@ function reduceCore(state: EditorState, action: Action): EditorState {
       }
       return {
         ...state,
-        contextMenu: { screen: action.screen, world: action.world, id: action.id },
+        contextMenu: { screen: action.screen, world: action.world, id: action.id, picker: action.picker },
         selectedIds,
       };
     }

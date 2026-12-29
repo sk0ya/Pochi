@@ -80,6 +80,10 @@ export const SHAPE_KINDS: Array<[DrawKind, ReactNode, string]> = [
   ['frame', <ShapeIcon kind="frame" />, 'フレーム(コンテナ)'],
 ];
 
+/** Gap between the click point and the shape picker. Wider than the canvas's double-click slop,
+ * so the second press of a double-click lands on the canvas and not on the picker. */
+const PICKER_GAP = 14;
+
 const ALIGN_EDGES: Array<[AlignEdge, string, string]> = [
   ['left', '⇤', '左揃え'],
   ['center-h', '↔', '左右中央揃え'],
@@ -123,6 +127,16 @@ export function ContextMenu({
     }
     const { width, height } = el.getBoundingClientRect();
     const M = 8; // breathing room, so the menu never sits flush against a window edge
+    if (menu.picker) {
+      // Centered below the pointer; flipped above it, never clamped onto it, when there's no
+      // room — see PICKER_GAP.
+      const below = menu.screen.y + PICKER_GAP;
+      setPos({
+        left: Math.max(M, Math.min(menu.screen.x - width / 2, window.innerWidth - width - M)),
+        top: below + height + M <= window.innerHeight ? below : menu.screen.y - PICKER_GAP - height,
+      });
+      return;
+    }
     setPos({
       left: Math.max(M, Math.min(menu.screen.x, window.innerWidth - width - M)),
       top: Math.max(M, Math.min(menu.screen.y, window.innerHeight - height - M)),
@@ -191,6 +205,38 @@ export function ContextMenu({
     left: pos?.left ?? menu.screen.x,
     top: pos?.top ?? menu.screen.y,
   };
+
+  if (menu.picker) {
+    return (
+      <div
+        ref={ref}
+        className="context-menu shape-picker"
+        style={style}
+        onMouseDown={(e) => e.stopPropagation()}
+        onContextMenu={(e) => e.preventDefault()}
+      >
+        {SHAPE_KINDS.map(([kind, icon, title]) => (
+          <button
+            key={kind}
+            className="direction-swatch"
+            title={title}
+            aria-label={title}
+            onClick={() => run({ type: 'INSERT_SHAPE_AT', kind, p: menu.world })}
+          >
+            {icon}
+          </button>
+        ))}
+        <button
+          className="direction-swatch"
+          title="テキスト"
+          aria-label="テキスト"
+          onClick={() => run({ type: 'TEXT_AT', p: menu.world })}
+        >
+          T
+        </button>
+      </div>
+    );
+  }
 
   return (
     <div

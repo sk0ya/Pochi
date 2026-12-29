@@ -1175,6 +1175,18 @@ img.icon-preview {
   gap: 2px;
 }
 
+.context-menu.shape-picker {
+  flex-direction: row;
+  gap: 4px;
+  min-width: 0;
+}
+
+.context-menu.shape-picker .direction-swatch {
+  flex: none;
+  width: 32px;
+  height: 32px;
+}
+
 .context-menu button {
   background: transparent;
   color: var(--text);

@@ -464,6 +464,12 @@ const CURSOR_ARM = 7;
 const DOUBLE_CLICK_MS = 500;
 const DOUBLE_CLICK_PX = 6;
 
+/** How far (screen px) a press may wander and still be a click, for the tools whose click on
+ * empty canvas inserts something. Each is about the size below which the drag would have
+ * produced nothing useful anyway: Auto recognises no shape that small, Pen drops the stroke,
+ * and a shape tool would leave a speck. A tighter limit just makes clicks vanish. */
+const CLICK_SLOP = { auto: 12, pen: 8, draw: 8 };
+
 /** A dash pattern for transient UI chrome (marquee, snap guides, draw preview), converted to
  * world units so the dashes read the same at any zoom instead of merging into a solid line
  * when zoomed out. Shape/connector dash patterns are deliberately *not* run through this:
@@ -720,6 +726,12 @@ export function Canvas({
   // Where and when the last plain click landed, for the double-click detection in
   // `clickAt` below (see DOUBLE_CLICK_MS).
   const lastClick = useRef<{ t: number; x: number; y: number } | null>(null);
+  // What the press in progress is already doing, captured on mousedown because by mouseup it
+  // has closed the menu and cleared the selection. 'dismiss' (clearing a selection, closing the
+  // picker, leaving a text editor) keeps a shape tool from inserting on the same click, but the
+  // picker still opens: it commits to nothing, and a click that shows nothing reads as missed.
+  // 'busy' (closing the right-click menu, a transient mode) rules out both.
+  const pressRole = useRef<'free' | 'dismiss' | 'busy'>('free');
   const [hoverId, setHoverId] = useState<string | null>(null);
   const [guides, setGuides] = useState<{ vx?: number; hy?: number }>({});
   // Mirrors `space`/pan-drag state into React state purely so the canvas
@@ -851,7 +863,13 @@ export function Canvas({
     moved: false,
   });
 
-  const onMouseDown = (e: PointerDownInfo) => {
+  const onMouseDown = (e: PointerDownInfo, replayed = false) => {
+    pressRole.current =
+      mode !== 'normal' || (state.contextMenu && !state.contextMenu.picker)
+        ? 'busy'
+        : replayed || state.contextMenu || state.selectedIds.length > 0
+          ? 'dismiss'
+          : 'free';
     if (mode === 'insert') {
       pendingInsertMouseDown.current = {
         clientX: e.clientX,
@@ -1007,7 +1025,7 @@ export function Canvas({
     const pending = pendingInsertMouseDown.current;
     if (!pending) return;
     pendingInsertMouseDown.current = null;
-    onMouseDown(pending);
+    onMouseDown(pending, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode]);
 
@@ -1024,7 +1042,7 @@ export function Canvas({
     if (mode === 'draw' || mode === 'arrow') {
       if (d && !d.moved) {
         const dist = Math.hypot(e.clientX - d.startScreen.x, e.clientY - d.startScreen.y);
-        if (dist >= 5) d.moved = true;
+        if (dist >= (d.kind === 'draw' ? CLICK_SLOP.draw : 5)) d.moved = true;
       }
       dispatch({ type: 'MOUSE_CURSOR', p: toWorld(e) });
       return;
@@ -1044,7 +1062,8 @@ export function Canvas({
       return;
     }
     if (d.kind === 'sketch') {
-      if (Math.hypot(e.clientX - d.startScreen.x, e.clientY - d.startScreen.y) >= 5) d.moved = true;
+      const slop = state.tool === 'pen' ? CLICK_SLOP.pen : CLICK_SLOP.auto;
+      if (Math.hypot(e.clientX - d.startScreen.x, e.clientY - d.startScreen.y) >= slop) d.moved = true;
       dispatch({ type: 'SKETCH_POINT', p: toWorld(e) });
       return;
     }
@@ -1115,8 +1134,13 @@ export function Canvas({
    * relied on for (see DOUBLE_CLICK_MS for why it can't be). The `dblclick` handler is still
    * wired up as well: it covers a slower pair than our own window when the OS is configured
    * that way, and its own `mode !== 'normal'` guard makes it a no-op once this has already
-   * opened the editor. Shift/Ctrl-clicks only extend a selection, so they never pair up. */
-  const clickAt = (e: DragUpInfo, id: string | undefined, shift = false) => {
+   * opened the editor. Shift/Ctrl-clicks only extend a selection, so they never pair up.
+   *
+   * `pick` marks a click made with a drawing tool, which on empty canvas inserts something. The
+   * four plain shape tools already say which shape, so the click places it directly; the others
+   * (Auto, Pen, Frame) open the shape picker. It opens at once rather than waiting out DOUBLE_CLICK_MS — the picker keeps clear
+   * of the pointer, so a second press still reaches the canvas and turns into a text box. */
+  const clickAt = (e: DragUpInfo, id: string | undefined, shift = false, pick = false) => {
     dispatch({ type: 'CLICK', p: toWorld(e), id, shift });
     const prev = lastClick.current;
     lastClick.current = null;
@@ -1131,6 +1155,20 @@ export function Canvas({
       return;
     }
     lastClick.current = { t: now, x: e.clientX, y: e.clientY };
+    const world = toWorld(e);
+    if (pick && pressRole.current !== 'busy' && !id && !connectorAt(doc, world)) {
+      const { tool } = state;
+      if (tool === 'rect' || tool === 'ellipse' || tool === 'diamond' || tool === 'triangle') {
+        if (pressRole.current === 'free') dispatch({ type: 'INSERT_SHAPE_AT', kind: tool, p: world });
+        return;
+      }
+      dispatch({
+        type: 'CONTEXT_MENU_OPEN',
+        screen: { x: e.clientX, y: e.clientY },
+        world,
+        picker: true,
+      });
+    }
   };
 
   const onMouseUp = (e: DragUpInfo) => {
@@ -1155,7 +1193,7 @@ export function Canvas({
           } else {
             // Simple click: cancel the pending draw, treat as select/deselect.
             dispatch({ type: 'CANCEL' });
-            clickAt(e, hitId(e.target));
+            clickAt(e, hitId(e.target), false, d.kind === 'draw');
           }
           return;
         case 'text':
@@ -1166,7 +1204,7 @@ export function Canvas({
             dispatch({ type: 'SKETCH_END' });
           } else {
             dispatch({ type: 'SKETCH_CANCEL' });
-            clickAt(e, hitId(e.target));
+            clickAt(e, hitId(e.target), false, true);
           }
           return;
         case 'marquee':
@@ -1489,7 +1527,7 @@ export function Canvas({
       ref={svgRef}
       className="canvas"
       style={{ cursor: bgCursor }}
-      onMouseDown={onMouseDown}
+      onMouseDown={(e) => onMouseDown(e)}
       onDoubleClick={onDoubleClick}
       onContextMenu={onContextMenu}
       onMouseLeave={() => setHoverId(null)}
