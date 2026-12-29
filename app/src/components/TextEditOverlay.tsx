@@ -108,12 +108,18 @@ export function TextEditOverlay({
   useEffect(() => {
     if (finishedId && only !== finishedId) setFinishedId(null);
   }, [finishedId, only]);
-  // On release, not press: the press is what ends an edit in progress (by blurring it).
+  // Only a click on the item itself arms it again; panning or using the toolbar in between
+  // mustn't quietly turn the next shortcut into text. On release, not press: the press is what
+  // ends an edit in progress (by blurring it).
   useEffect(() => {
-    const clear = () => setFinishedId(null);
+    if (!finishedId) return;
+    const clear = (e: MouseEvent) => {
+      const on = e.target instanceof Element ? e.target.closest('[data-id]')?.getAttribute('data-id') : null;
+      if (e.button === 0 && on === finishedId) setFinishedId(null);
+    };
     window.addEventListener('mouseup', clear);
     return () => window.removeEventListener('mouseup', clear);
-  }, []);
+  }, [finishedId]);
 
   // Pressing on the canvas takes the focus off the armed editor even when the selection stays
   // the same (dragging the selected shape, clicking it again), so it's handed back afterwards.

@@ -271,6 +271,9 @@ const HANDLED = new Set([
   '0', '1', '2', '3', '4', '5', '6', '7', '8', '9',
 ]);
 
+/** Keys that move the vim cursor step by step. */
+const CURSOR_KEYS = new Set(['h', 'j', 'k', 'l', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']);
+
 /** Keys on the way to typing a character that aren't one themselves. */
 const TEXT_LEAD_KEYS = new Set([
   'Shift', 'CapsLock', 'Process', 'Unidentified', 'Dead', 'ZenkakuHankaku', 'Zenkaku', 'Hankaku', 'KanjiMode',
@@ -1481,6 +1484,9 @@ export default function App() {
       if (HANDLED.has(e.key)) {
         e.preventDefault();
         dispatch({ type: 'KEY', key: e.key, ctrl: false, shift: e.shiftKey });
+        if (s.vim && CURSOR_KEYS.has(e.key) && s.mode !== 'resize') {
+          dispatch({ type: 'REVEAL_CURSOR', ...viewport() });
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -1542,6 +1548,9 @@ export default function App() {
         dispatch({ type: 'PASTE_CLIP', clip, view: visibleRect() });
         return;
       }
+      // An item waiting to be typed into takes pasted text like typed text: left alone, the
+      // paste lands in the armed editor (see TextEditOverlay).
+      if (isArmedEditor(e.target)) return;
       e.preventDefault();
       dispatch({ type: 'ADD_TEXT', text, at: insertPoint() });
     };

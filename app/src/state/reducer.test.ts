@@ -2648,3 +2648,92 @@ describe('plain-mode keys on a selection', () => {
     expect(key(plain(doc), '?').showHelp).toBe(true);
   });
 });
+
+describe('selection never moves to something the user did not pick', () => {
+  const doc: Doc = { shapes: [rect('a', 0, 0), rect('b', 320, 0), rect('c', 640, 0)], connectors: [] };
+  const click = (st: EditorState, id: string) => reduce(st, { type: 'CLICK', p: { x: 0, y: 0 }, id });
+  const ids = (st: EditorState) => st.doc.shapes.map((s) => s.id);
+
+  it.each([true, false])('Delete leaves nothing selected, so a second one does nothing (vim: %s)', (vim) => {
+    let st = click(click(initialState(doc, vim), 'a'), 'b');
+    // Park vim's cursor on empty canvas: with nothing selected Delete means what's under it.
+    st = { ...st, cursor: { x: 2000, y: 2000 } };
+    st = key(st, 'Delete');
+    expect(st.selectedIds).toEqual([]);
+    expect(ids(key(st, 'Delete'))).toEqual(['a', 'c']);
+  });
+
+  it('undo and redo keep what is still there selected', () => {
+    let st = key(click(initialState(doc, false), 'a'), 'ArrowRight');
+    st = reduce(st, { type: 'UNDO' });
+    expect(st.selectedIds).toEqual(['a']);
+    expect(reduce(st, { type: 'REDO' }).selectedIds).toEqual(['a']);
+    const added = reduce(st, { type: 'ADD_TEXT', text: 'x' });
+    expect(reduce(added, { type: 'UNDO' }).selectedIds).toEqual([]);
+  });
+
+  it('picking a drawing tool lets go of the selection; Select and Hand keep it', () => {
+    const st = click(initialState(doc, false), 'a');
+    expect(reduce(st, { type: 'SET_TOOL', tool: 'rect' }).selectedIds).toEqual([]);
+    expect(key(st, 'r').selectedIds).toEqual([]);
+    expect(reduce(st, { type: 'SET_TOOL', tool: 'hand' }).selectedIds).toEqual(['a']);
+    expect(key(st, 'v').selectedIds).toEqual(['a']);
+  });
+});
+
+describe('plain paste after a cut', () => {
+  const doc: Doc = { shapes: [rect('a', 160, 160)], connectors: [] };
+
+  it('goes back where it was, then steps on', () => {
+    let st = reduce({ ...initialState(doc, false), selectedIds: ['a'] }, { type: 'CUT' });
+    const clip = st.clipboard!;
+    st = reduce(st, { type: 'PASTE_CLIP', clip });
+    st = reduce(st, { type: 'PASTE_CLIP', clip });
+    expect(st.doc.shapes.map((s) => s.x)).toEqual([160, 160 + GRID * 2]);
+  });
+
+  it('never hides a copied loose arrow over its original', () => {
+    const line: Connector = { id: 'l', from: { x: 0, y: 0 }, to: { x: 160, y: 0 }, label: '' };
+    const st = reduce(
+      { ...initialState({ shapes: [], connectors: [line] }, false), selectedIds: ['l'] },
+      { type: 'DUPLICATE' },
+    );
+    expect(st.doc.connectors.map((c) => c.from.x)).toEqual([0, GRID * 2]);
+  });
+});
+
+describe('vim cursor', () => {
+  const doc: Doc = { shapes: [rect('a', 0, 0), rect('b', 320, 0)], connectors: [] };
+  const at = (x: number, y: number, selectedIds: string[]): EditorState => ({
+    ...initialState(doc, true),
+    cursor: { x, y },
+    selectedIds,
+  });
+
+  it('d deletes what the cursor walked onto, not what was left behind', () => {
+    const st = key(at(320 - GRID, 32, ['a']), 'l');
+    expect(st.selectedIds).toEqual([]);
+    expect(key(st, 'd').doc.shapes.map((s) => s.id)).toEqual(['a']);
+  });
+
+  it('keeps the selection while moving inside it, and a multi-selection anywhere', () => {
+    expect(key(at(16, 32, ['a']), 'l').selectedIds).toEqual(['a']);
+    expect(key(at(160, 160, ['a', 'b']), 'l').selectedIds).toEqual(['a', 'b']);
+  });
+
+  it('Ctrl+Z / Ctrl+Y undo and redo', () => {
+    const ctrl = (st: EditorState, k: string) => reduce(st, { type: 'KEY', key: k, ctrl: true });
+    const gone = key(at(16, 32, ['a']), 'd');
+    const back = ctrl(gone, 'z');
+    expect(back.doc).toBe(doc);
+    expect(ctrl(back, 'y').doc).toBe(gone.doc);
+  });
+
+  it('REVEAL_CURSOR scrolls only as far as needed', () => {
+    const screen = { screenW: 800, screenH: 600 };
+    const inside = at(400, 300, []);
+    expect(reduce(inside, { type: 'REVEAL_CURSOR', ...screen })).toBe(inside);
+    const st = reduce(at(900, 300, []), { type: 'REVEAL_CURSOR', ...screen });
+    expect(st.view).toEqual({ x: 800 - GRID * 2 - 900, y: 0, scale: 1 });
+  });
+});

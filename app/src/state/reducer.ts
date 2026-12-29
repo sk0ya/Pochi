@@ -180,8 +180,6 @@ export interface EditorState {
   /** The group the user has stepped into (double-click). Its members select, drag and edit one
    * at a time; every other group still behaves as one item. Esc steps back out. */
   enteredGroup: string | null;
-  /** Stack of previous selections, most recent last. Lets Delete/Backspace fall back to whatever was selected before, so repeated presses delete a chain of items. */
-  selectionHistory: string[][];
   mode: Mode;
   draw: { kind: DrawKind; anchor: Pt } | null;
   arrowFrom: Endpoint | null;
@@ -338,6 +336,7 @@ export type Action =
   | { type: 'ZOOM'; factor: number; center: Pt }
   | { type: 'RESET_ZOOM'; center: Pt }
   | { type: 'FIT'; screenW: number; screenH: number }
+  | { type: 'REVEAL_CURSOR'; screenW: number; screenH: number }
   | { type: 'CENTER'; screenW: number; screenH: number; onlyIfOffscreen?: boolean }
   | { type: 'UNDO' }
   | { type: 'REDO' }
@@ -408,7 +407,6 @@ export function initialState(doc: Doc | null, vim: boolean, fileName: string | n
     selectedIds: [],
     activeId: null,
     enteredGroup: null,
-    selectionHistory: [],
     mode: 'normal',
     draw: null,
     arrowFrom: null,
@@ -473,8 +471,6 @@ function commitBase(state: EditorState, extra?: Partial<EditorState>): EditorSta
   };
 }
 
-const SELECTION_HISTORY_LIMIT = 50;
-
 /** How far outside a shape a dragged connector endpoint still counts as dropped "on" it.
  * The endpoint handle is drawn on the shape's border, i.e. right on the boundary of a strict
  * inside-the-bbox test, so aiming at the outline — the obvious target — needs a little slack
@@ -502,30 +498,6 @@ function dropAnchor(s: Shape, p: Pt): Pt | undefined {
   const band = Math.min(EDGE_PIN_BAND, Math.min(s.w, s.h) / 4);
   if (insideDepth(s, p) > band) return undefined;
   return toAnchor(s, nearestBorderPoint(s, p));
-}
-
-/** Record `ids` as a selection the user is navigating away from, so it can be restored later. */
-function pushSelectionHistory(history: string[][], ids: string[]): string[][] {
-  if (!ids.length) return history;
-  return [...history, ids].slice(-SELECTION_HISTORY_LIMIT);
-}
-
-/**
- * After a delete, fall back to whatever was selected just before the deleted selection —
- * skipping any history entries that no longer exist in `doc` — so repeated Delete/Backspace
- * presses walk back through prior selections instead of just clearing the selection.
- */
-function restorePreviousSelection(history: string[][], doc: Doc): { selectedIds: string[]; selectionHistory: string[][] } {
-  let remaining = history;
-  while (remaining.length) {
-    const candidate = remaining[remaining.length - 1];
-    remaining = remaining.slice(0, -1);
-    const filtered = candidate.filter(
-      (id) => doc.shapes.some((s) => s.id === id) || doc.connectors.some((c) => c.id === id),
-    );
-    if (filtered.length) return { selectedIds: filtered, selectionHistory: remaining };
-  }
-  return { selectedIds: [], selectionHistory: remaining };
 }
 
 /** End a transient op: commit `base` to history if the doc actually changed. */
@@ -585,6 +557,11 @@ function cancelTransient(state: EditorState, extra?: Partial<EditorState>): Edit
   };
 }
 
+/** The `ids` that exist in `doc`. */
+function stillIn(doc: Doc, ids: string[]): string[] {
+  return ids.filter((id) => findShape(doc, id) || findConnector(doc, id));
+}
+
 function hotItem(state: EditorState): { shape?: Shape; connector?: Connector } {
   const shape = shapeAt(state.doc, state.cursor);
   if (shape) return { shape };
@@ -605,6 +582,22 @@ function moveDelta(key: string, step: number): Pt | null {
     case 'j': case 'ArrowDown': return { x: 0, y: step };
     default: return null;
   }
+}
+
+/** Moves the vim cursor in NORMAL mode. Walking off the one item (or group) that's selected lets
+ * go of it: a shape is selected as it's placed or jumped to, and `d`, `i`, `v`… would otherwise
+ * keep acting on it from across the canvas instead of on what the cursor is over. Several items
+ * picked together stay picked — that selection was made on purpose. */
+function moveCursor(state: EditorState, cursor: Pt): EditorState {
+  const moved = { ...state, cursor, count: '' };
+  const [first] = state.selectedIds;
+  if (!first) return moved;
+  const gid = groupIdOf(state.doc, first);
+  const single = state.selectedIds.every((id) => id === first || (!!gid && groupIdOf(state.doc, id) === gid));
+  if (!single) return moved;
+  const { shape, connector } = hotItem(moved);
+  const under = shape?.id ?? connector?.id;
+  return under && state.selectedIds.includes(under) ? moved : { ...moved, selectedIds: [] };
 }
 
 /** Row height for the `w`/`b` reading-order jump: shapes whose centers sit within `SHAPE_ROW_H`
@@ -738,6 +731,14 @@ function leaveGroup(state: EditorState): EditorState | null {
 function releasedTool(state: EditorState): Pick<EditorState, 'tool'> {
   const sticky = state.toolLocked || state.tool === 'sketch' || state.tool === 'pen' || state.tool === 'hand';
   return { tool: sticky ? state.tool : 'select' };
+}
+
+/** Picks up a tool. One that makes things lets go of the selection first: a click that clears a
+ * selection does only that, so with the last shape still selected the new tool's first click
+ * would vanish. Select and Hand act on the selection, so they keep it. */
+function pickTool(state: EditorState, tool: MouseTool, lock = false): EditorState {
+  const keeps = tool === 'select' || tool === 'hand';
+  return { ...state, tool, toolLocked: lock, selectedIds: keeps ? state.selectedIds : [] };
 }
 
 function startDraw(state: EditorState, kind: DrawKind): EditorState {
@@ -1250,13 +1251,20 @@ function insertTemplate(
   });
 }
 
-/** Copy+offset clipboard items in place (Ctrl+D duplicate, or Ctrl+V without a vim cursor). */
+/** Copy clipboard items next to where they came from (Ctrl+D duplicate, or Ctrl+V without a vim
+ * cursor) — or exactly there if nothing is left in that place, i.e. after a cut. */
 function pasteWithOffset(state: EditorState, clip: Clipboard, offset: number): EditorState {
-  // Pasting again steps on past the copy already there instead of hiding exactly over it.
-  let by = offset;
-  while (clip.shapes.some((s) => state.doc.shapes.some((t) => t.kind === s.kind && t.x === s.x + by && t.y === s.y + by))) {
-    by += offset;
-  }
+  // Steps on past the original, and any copy already there, instead of hiding exactly over it.
+  // An arrow counts by a loose end only: a bound end's stored point needn't be where it's drawn.
+  const at = (a: Pt, b: Pt, by: number) => b.x === a.x + by && b.y === a.y + by;
+  const looseAt = (a: Endpoint, b: Endpoint, by: number) => !a.shapeId && !b.shapeId && at(a, b, by);
+  const taken = (by: number) =>
+    clip.shapes.some((s) => state.doc.shapes.some((t) => t.kind === s.kind && at(s, t, by))) ||
+    clip.connectors.some((c) =>
+      state.doc.connectors.some((t) => looseAt(c.from, t.from, by) || looseAt(c.to, t.to, by)),
+    );
+  let by = 0;
+  while (taken(by)) by += offset;
   const { shapes, connectors } = cloneItems(clip, by, by);
   const doc: Doc = {
     shapes: [...state.doc.shapes, ...shapes],
@@ -1355,7 +1363,7 @@ function stepSearch(state: EditorState, dir: 1 | -1): EditorState {
 /**
  * Deletes the current selection, or failing that whatever is under the cursor. Shared by the
  * d/x/Delete/Backspace handler and by `.` replaying a delete, so their semantics (selection
- * fallback, selection-history restore, one undo step, lastEdit recording) can't diverge.
+ * fallback, one undo step, lastEdit recording) can't diverge.
  */
 function deleteAtCursor(state: EditorState, msgSuffix = ''): EditorState {
   let ids = state.selectedIds;
@@ -1366,10 +1374,8 @@ function deleteAtCursor(state: EditorState, msgSuffix = ''): EditorState {
     ids = [id];
   }
   const doc = ids.reduce((d, id) => deleteItem(d, id), state.doc);
-  const restore = restorePreviousSelection(state.selectionHistory, doc);
   return commit(state, doc, {
-    selectedIds: restore.selectedIds,
-    selectionHistory: restore.selectionHistory,
+    selectedIds: [],
     count: '',
     msg: (ids.length > 1 ? `deleted ${ids.length} items` : 'deleted') + msgSuffix,
     lastEdit: { kind: 'delete' },
@@ -1458,13 +1464,14 @@ function handlePendingKey(state: EditorState, key: string, ctrl: boolean): Edito
   }
   const pos = state.marks[key];
   if (!pos) return { ...state, pending: null, msg: `mark not set: ${key}` };
-  return { ...state, pending: null, cursor: pos, msg: '' };
+  return { ...moveCursor(state, pos), pending: null, msg: '' };
 }
 
 function handleNormalKey(state: EditorState, key: string, ctrl: boolean, shift: boolean): EditorState {
   if (state.pending) return handlePendingKey(state, key, ctrl);
   if (ctrl) {
-    if (key === 'r') return reduceCore(state, { type: 'REDO' });
+    if (key === 'z') return reduceCore(state, { type: 'UNDO' });
+    if (key === 'r' || key === 'y') return reduceCore(state, { type: 'REDO' });
     return state;
   }
 
@@ -1474,11 +1481,7 @@ function handleNormalKey(state: EditorState, key: string, ctrl: boolean, shift: 
 
   const delta = moveDelta(key, GRID * getCount(state) * (shift ? BIG_STEP : 1));
   if (delta) {
-    return {
-      ...state,
-      cursor: { x: state.cursor.x + delta.x, y: state.cursor.y + delta.y },
-      count: '',
-    };
+    return moveCursor(state, { x: state.cursor.x + delta.x, y: state.cursor.y + delta.y });
   }
 
   switch (key) {
@@ -1687,19 +1690,16 @@ function handlePlainKey(state: EditorState, key: string, ctrl: boolean, shift: b
   if (key === 'Delete' || key === 'Backspace') {
     if (!state.selectedIds.length) return state;
     const doc = state.selectedIds.reduce((d, id) => deleteItem(d, id), state.doc);
-    const restore = restorePreviousSelection(state.selectionHistory, doc);
-    return commit(state, doc, {
-      selectedIds: restore.selectedIds,
-      selectionHistory: restore.selectionHistory,
-      msg: 'deleted',
-    });
+    // Nothing takes the deleted item's place as the selection: a second Delete, or the next
+    // letter typed, must not land on something the user didn't pick.
+    return commit(state, doc, { selectedIds: [], msg: 'deleted' });
   }
   if (key === '?') return { ...state, showHelp: !state.showHelp };
   if ((key === 'F2' || key === 'Enter') && state.selectedIds.length === 1) return startEdit(state, state.selectedIds[0]);
   // Tool shortcuts (see TOOL_KEYS). With one item selected letters never get this far: they're
   // typed into it (see TextEditOverlay).
   const tool = toolForKey(key);
-  if (tool) return { ...state, tool, toolLocked: false, msg: `tool: ${tool}` };
+  if (tool) return { ...pickTool(state, tool), msg: `tool: ${tool}` };
   const delta = key.startsWith('Arrow') ? moveDelta(key, GRID * (shift ? BIG_STEP : 1)) : null;
   if (delta && state.selectedIds.length) {
     // Each arrow-key nudge here is its own atomic move (no transient/base to freeze), so
@@ -1789,29 +1789,6 @@ function commitInsert(state: EditorState, label: string): EditorState {
   };
 }
 
-/**
- * Whether `action` performs a delete: these manage `selectionHistory` themselves
- * (popping the previous selection back in), so the `reduce` wrapper below must not
- * also record a history entry for them. `.` counts too when it's about to replay a
- * recorded delete (checked against `state`, since the action itself can't tell).
- */
-function isDeleteAction(state: EditorState, action: Action): boolean {
-  if (action.type === 'DELETE_IDS' || action.type === 'CUT') return true;
-  if (action.type !== 'KEY') return false;
-  if (['Delete', 'Backspace', 'd', 'x'].includes(action.key)) return true;
-  return action.key === '.' && state.lastEdit?.kind === 'delete';
-}
-
-function sameIds(a: string[], b: string[]): boolean {
-  return a.length === b.length && a.every((id, i) => id === b[i]);
-}
-
-/**
- * Every selection change (clicking a shape, creating one, marquee-select, ...) records
- * the selection it replaced, so Delete/Backspace can fall back to it — letting repeated
- * presses walk back through a chain of selections (e.g. create A, create B, then
- * Delete, Delete removes both and reselects along the way).
- */
 export function reduce(state: EditorState, action: Action): EditorState {
   let result = reduceCore(state, action);
   // Selecting anything outside the entered group (or nothing at all) is leaving it.
@@ -1821,10 +1798,7 @@ export function reduce(state: EditorState, action: Action): EditorState {
   ) {
     result = { ...result, enteredGroup: null };
   }
-  if (result === state || isDeleteAction(state, action) || sameIds(result.selectedIds, state.selectedIds)) {
-    return result;
-  }
-  return { ...result, selectionHistory: pushSelectionHistory(state.selectionHistory, state.selectedIds) };
+  return result;
 }
 
 /** Mouse-initiated actions that implicitly cancel HINT mode (like other transient modes),
@@ -2203,7 +2177,7 @@ function reduceCore(state: EditorState, action: Action): EditorState {
       return { ...state, mode: 'normal', search: '' };
 
     case 'SET_TOOL':
-      return { ...state, tool: action.tool, toolLocked: !!action.lock };
+      return pickTool(state, action.tool, action.lock);
 
     case 'START_DRAW_AT': {
       const p = pointerPt(state, action.p);
@@ -2377,6 +2351,17 @@ function reduceCore(state: EditorState, action: Action): EditorState {
       };
     }
 
+    case 'REVEAL_CURSOR': {
+      // Scrolls just far enough to keep the cursor in sight, like a text editor does.
+      const m = GRID * 2;
+      const shift = (pos: number, screen: number) =>
+        pos < m ? m - pos : pos > screen - m ? screen - m - pos : 0;
+      const { x, y, scale } = state.view;
+      const dx = shift(state.cursor.x * scale + x, action.screenW);
+      const dy = shift(state.cursor.y * scale + y, action.screenH);
+      return dx || dy ? { ...state, view: { scale, x: x + dx, y: y + dy } } : state;
+    }
+
     case 'CENTER': {
       // `onlyIfOffscreen` is the view-follow for a `w`/`b` jump: it re-centers only when the
       // cursor would otherwise land outside the viewport. Centering on every hop would make the
@@ -2405,7 +2390,7 @@ function reduceCore(state: EditorState, action: Action): EditorState {
         doc: prev,
         undo: state.undo.slice(0, -1),
         redo: [...state.redo, state.doc],
-        selectedIds: [],
+        selectedIds: stillIn(prev, state.selectedIds),
         count: '',
         msg: 'undo',
       };
@@ -2419,7 +2404,7 @@ function reduceCore(state: EditorState, action: Action): EditorState {
         doc: next,
         redo: state.redo.slice(0, -1),
         undo: [...state.undo, state.doc],
-        selectedIds: [],
+        selectedIds: stillIn(next, state.selectedIds),
         count: '',
         msg: 'redo',
       };
@@ -2471,9 +2456,6 @@ function reduceCore(state: EditorState, action: Action): EditorState {
         undo: rebaseHistory(state.undo, action.ops),
         redo: rebaseHistory(state.redo, action.ops),
         selectedIds: state.selectedIds.filter((id) => !removed.has(id)),
-        selectionHistory: state.selectionHistory
-          .map((sel) => sel.filter((id) => !removed.has(id)))
-          .filter((sel) => sel.length > 0),
       };
     }
 
@@ -2706,13 +2688,8 @@ function reduceCore(state: EditorState, action: Action): EditorState {
     case 'DELETE_IDS': {
       if (!action.ids.length) return state;
       const doc = action.ids.reduce((d, id) => deleteItem(d, id), state.doc);
-      const stillSelected = state.selectedIds.filter((id) => !action.ids.includes(id));
-      const restore = stillSelected.length
-        ? { selectedIds: stillSelected, selectionHistory: state.selectionHistory }
-        : restorePreviousSelection(state.selectionHistory, doc);
       return commit(state, doc, {
-        selectedIds: restore.selectedIds,
-        selectionHistory: restore.selectionHistory,
+        selectedIds: state.selectedIds.filter((id) => !action.ids.includes(id)),
         msg: action.ids.length > 1 ? `deleted ${action.ids.length} items` : 'deleted',
       });
     }

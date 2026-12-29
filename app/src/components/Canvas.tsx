@@ -13,6 +13,7 @@ import {
   findConnector,
   findShape,
   FRAME_BORDER_BAND,
+  frameContainedIds,
   FRAME_LABEL_ZONE_H,
   FRAME_LABEL_ZONE_W,
   hoverTarget,
@@ -1110,7 +1111,7 @@ export function Canvas({
       return;
     }
     if (d.kind === 'text') {
-      if (Math.hypot(e.clientX - d.startScreen.x, e.clientY - d.startScreen.y) >= 5) d.moved = true;
+      if (Math.hypot(e.clientX - d.startScreen.x, e.clientY - d.startScreen.y) >= CLICK_SLOP.draw) d.moved = true;
       return;
     }
     if (d.kind === 'sketch') {
@@ -1173,7 +1174,10 @@ export function Canvas({
         w: d.orig.w,
         h: d.orig.h,
       };
-      const excludeIds = new Set(state.selectedIds.length ? state.selectedIds : [d.id]);
+      // What moves along can't be lined up with, a frame's contents included. A copy (undoBase)
+      // has its contents selected already, and starts out over the original's, which stay put.
+      const moving = state.selectedIds.length ? state.selectedIds : [d.id];
+      const excludeIds = new Set(state.undoBase ? moving : frameContainedIds(state.base ?? doc, moving));
       const others = doc.shapes.filter((s) => !excludeIds.has(s.id));
       if (e.altKey) {
         // Free placement: exactly where the pointer put it — no grid, no alignment guides.
@@ -1221,9 +1225,9 @@ export function Canvas({
    * that way, and its own `mode !== 'normal'` guard makes it a no-op once this has already
    * opened the editor. Shift/Ctrl-clicks only extend a selection, so they never pair up.
    *
-   * `pick` marks a click made with a drawing tool, which on empty canvas inserts something. The
-   * four plain shape tools already say which shape, so the click places it directly; the others
-   * open the shape picker. It opens at once rather than waiting out DOUBLE_CLICK_MS — the picker
+   * `pick` marks a click made with a drawing tool, which inserts something. The four plain shape
+   * tools already say which shape, so the click places it directly, whatever is underneath; the
+   * others open the shape picker on empty canvas. It opens at once rather than waiting out DOUBLE_CLICK_MS — the picker
    * keeps clear of the pointer, so a second press still reaches the canvas and turns into a text
    * box. A click that clears a selection does only that, whatever the tool
    * (see `pressDismisses`): clicking away is how one deselects, all day long. */
@@ -1244,12 +1248,14 @@ export function Canvas({
     }
     lastClick.current = { t: now, x: e.clientX, y: e.clientY };
     const world = toWorld(e);
-    if (pick && !pressDismisses.current && !id && !connectorAt(doc, world)) {
-      const { tool } = state;
-      if (tool === 'rect' || tool === 'ellipse' || tool === 'diamond' || tool === 'triangle') {
-        dispatch({ type: 'INSERT_SHAPE_AT', kind: tool, p: world });
-        return;
-      }
+    if (!pick || pressDismisses.current) return;
+    const { tool } = state;
+    // On top of another shape too, the same as a drag with these tools.
+    if (tool === 'rect' || tool === 'ellipse' || tool === 'diamond' || tool === 'triangle') {
+      dispatch({ type: 'INSERT_SHAPE_AT', kind: tool, p: world });
+      return;
+    }
+    if (!id && !connectorAt(doc, world)) {
       dispatch({
         type: 'CONTEXT_MENU_OPEN',
         screen: { x: e.clientX, y: e.clientY },
@@ -1291,8 +1297,16 @@ export function Canvas({
           }
           return;
         case 'text':
-          if (d.moved) return;
-          dispatch(d.id ? { type: 'START_INSERT', id: d.id } : { type: 'TEXT_AT', p: toWorld(e) });
+          if (d.moved) {
+            // A text box sizes itself, so a drag only says where: the middle of what it spanned.
+            const end = toWorld(e);
+            dispatch({
+              type: 'TEXT_AT',
+              p: { x: (d.startWorld.x + end.x) / 2, y: (d.startWorld.y + end.y) / 2 },
+            });
+          } else {
+            dispatch(d.id ? { type: 'START_INSERT', id: d.id } : { type: 'TEXT_AT', p: toWorld(e) });
+          }
           return;
         case 'sketch':
           if (d.moved) {
