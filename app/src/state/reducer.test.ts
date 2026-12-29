@@ -2437,8 +2437,8 @@ describe('writing in and growing the selected shape by letter', () => {
       { type: 'KEY', key, ctrl: false, shift: false },
     );
 
-  it('i and I edit it', () => {
-    for (const key of ['i', 'I']) {
+  it('i and a edit it', () => {
+    for (const key of ['i', 'a']) {
       const s = press(key, ['a']);
       expect(s.mode).toBe('insert');
       expect(s.editingId).toBe('a');
@@ -2446,7 +2446,7 @@ describe('writing in and growing the selected shape by letter', () => {
     }
   });
 
-  it.each([['a', 1, 0], ['A', -1, 0], ['o', 0, 1], ['O', 0, -1]])('%s grows one that way', (key, dx, dy) => {
+  it.each([['A', 1, 0], ['I', -1, 0], ['o', 0, 1], ['O', 0, -1]])('%s grows one that way', (key, dx, dy) => {
     const s = press(key, ['a']);
     const added = s.doc.shapes[2];
     expect([Math.sign(added.x - box.x), Math.sign(added.y - box.y)]).toEqual([dx, dy]);

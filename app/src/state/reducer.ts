@@ -106,12 +106,12 @@ export const TOOL_KEYS: Record<MouseTool, string[]> = {
 };
 
 /** Keys that write in the one selected item, and the vim keys that go to the right place in its
- * text: `i` the end, `I` the start. */
-export const EDIT_KEYS: Record<string, string | undefined> = { i: 'GA', I: 'I' };
+ * text: `i` the start, `a` the end. */
+export const EDIT_KEYS: Record<string, string | undefined> = { i: 'I', a: 'GA' };
 
 /** Keys that grow a new shape out of the one selected, like Alt+Shift+hjkl but easier to press.
- * As in vim, the small letter goes on after it and the capital before. */
-export const GROW_KEYS: Record<string, LoopSide | undefined> = { a: 'right', A: 'left', o: 'bottom', O: 'top' };
+ * The capitals of the keys that write in it: `I` before it, `A` after; `o` and `O` as in vim. */
+export const GROW_KEYS: Record<string, LoopSide | undefined> = { I: 'left', A: 'right', o: 'bottom', O: 'top' };
 
 /** The tool a keypress selects, if any (see {@link TOOL_KEYS}). */
 export function toolForKey(key: string): MouseTool | undefined {
@@ -1301,7 +1301,7 @@ function handleKey(state: EditorState, key: string, ctrl: boolean, shift: boolea
   if (key === 'u') return reduceCore(state, { type: 'UNDO' });
   if (key === 'y') return reduceCore(state, { type: 'COPY' });
   if (key === '?') return { ...state, showHelp: !state.showHelp };
-  // Before the tools: with a shape selected `a` and `o` go on from it.
+  // Before the tools: with a shape selected `a` writes in it and `o` goes on from it.
   const side = GROW_KEYS[key];
   if (side && currentShape(state)) return reduceCore(state, { type: 'GROW_SIDE', side });
   const editKeys = key === 'F2' || key === 'Enter' ? '' : EDIT_KEYS[key];
@@ -2538,7 +2538,7 @@ function reduceCore(state: EditorState, action: Action): EditorState {
       // shape takes: a board is about something, and that something is the first thing to
       // write. Tab walks on from here through the headings and the rows.
       const title = inserted.selectedIds[0];
-      return title ? startEdit(inserted, title, EDIT_KEYS.i) : inserted;
+      return title ? startEdit(inserted, title, EDIT_KEYS.a) : inserted;
     }
 
     case 'CONTEXT_MENU_OPEN': {
