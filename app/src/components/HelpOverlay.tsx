@@ -1,112 +1,247 @@
-import type { Dispatch } from 'react';
-import type { Action } from '../state/reducer';
+import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { isDesktop } from '../bridge';
+import type { Command } from '../commands';
+import { helpTabs, keyParts, searchHelp, type HelpGroup, type HelpItem } from '../help';
 
-const rows: Array<[string, string]> = [
-  ['/ または : または Ctrl+K(ツールバーの >_ ボタン)', '画面の下に文字の入力欄を出す。Enterで描く、Shift+Enterで改行、Tabで字下げ、↑で前に入力したもの、Escで閉じる。1回のundoで戻る'],
-  ['文字で描く: 矢印', '受付 -> 審査 -> 承認。同じ名前は同じ図形で、すでに描いてある図形の名前を書くとそこから伸びる。-> |ラベル| 次、<-> 両向き、--- 矢じりなし、-.-> 破線。{名前} ひし形、(名前) 楕円。矢印の記号を文字として使うには "a -> b" か `a -> b`'],
-  ['文字で描く: 箇条書き / Mermaid', '- で始まる行を字下げすると、上の項目から矢印でつながる。Mermaidは flowchart / graph を貼り付けて読める(subgraphはフレームになる)'],
-  ['文字で描く: コマンド', '/ に続けて名前を打つと候補が出る。↑↓で選び、Tabで補完、Enterで実行: /tidy /fit /svg /png /export /mermaid /outline /share /save /open /new /theme /collab /optimize /vim /find /help'],
-  ['図を文字にする', '/mermaid(Mermaidのflowchart)、/outline(箇条書き)。選択中の図形、なければ全体をクリップボードにコピー。File ▾ からも。文字の入力欄に貼り付けると図に戻る(位置・大きさ・色は残らない。箇条書きではフレームも残らない)'],
-  ['h / j / k / l', '左 / 下 / 上 / 右の隣の図形・スタンプ・線へ選択を移す。何も選んでいなければ画面中央に一番近い図形から'],
-  ['Alt+h / j / k / l または 矢印キー', '選択中の図形を動かす(矢印キーはShiftで大きく)。何も選んでいなければ画面を動かす'],
-  ['Alt+Shift+h / j / k / l', '選択中の図形から、その方向に同じ図形を作って矢印でつなぎ、そのまま文字入力に入る。文字の入力中にも使えるので、書く→伸ばす→書く、と続けられる。同じ図形に戻ってもう一度押すと分岐になる'],
-  ['w / b', '次 / 前の図形へ移って選択(読み順: 上→下, 同じ行は左→右)。矢印を選んでいれば、その行き先 / 出どころの図形へ。図形を選択しているときは Tab / Shift+Tab でも同じ'],
-  ['f', '図形にラベルを表示し、そのキーで選択(Escでキャンセル)'],
-  ['Ctrl+F(/find 文字)', '図形・矢印の文字を検索: Enterで一番近い一致を選択(部分一致、大小無視、Escでキャンセル)。n / N(F3 / Shift+F3)で次 / 前の一致へ'],
-  ['.', '直前の操作(図形/テキストの作成・貼り付け・削除)をマウスポインタの位置に繰り返す。続けて押せばスタンプのように置ける'],
-  ['I / A / o / O', '矢印でつながった左 / 右 / 下 / 上の図形の文字を編集する(複数あれば近いほう)。その側になければ、そこに作ってつなぐ。もうあるときに枝を足すなら Alt+Shift+hjkl。何も選んでいないときの a と o は矢印・フレームのツール切替(選んだままなら 9 と 8)'],
-  ['i / a', '選択中の図形や矢印の文字の先頭 / 末尾から書く'],
-  ['Enter / F2 / もう一度クリック', '選択中の図形や矢印の文字を編集(選択していなければダブルクリック)'],
-  ['d / x / Delete', '選択を削除'],
-  ['y / p', 'コピー / 貼り付け'],
-  ['u / Ctrl+r', '元に戻す / やり直す'],
-  ['z', '選択した図形や最後にクリックした場所を画面の中央に'],
-  ['Esc', 'キャンセル / 選択解除'],
-  ['文字編集のVim(ツールバーの Vim / /vim on・off)', '図形などの文字と下の入力欄を編集するときだけ、Vimのキーを使う。図形の操作は変わらない。文字のある図形はNORMAL、空の図形や i / a / I / A / o / O で開いたときはINSERTで始まる。INSERTのEscでNORMAL、NORMALのEscで確定(下の入力欄では閉じる)。Enterはどのモードでも確定'],
-  ['Vim: NORMALのキー', 'h j k l / w b e / 0 $ / gg G で移動、i I a A o O で入力、d c y + 移動や iw、dd cc yy x D、p で貼り付け、v V で選択、u と Ctrl+r(Ctrl+Z / Ctrl+Y も可)。カウント可。日本語の単語は漢字・ひらがな・カタカナなどの境目で区切る'],
-  ['Vim: Escで確定してしまうとき', 'ブラウザ拡張のVimiumがEscを取っている。Vimiumの設定の Excluded URLs and keys に https://sk0ya.github.io/Pochi/* を追加する(キーの欄は空)'],
-  ['/svg / /png [light|dark]', '選択中の図形(なければ全体)を書き出す。引数なしは画面テーマ、light / dark を付けるとその回だけ上書き'],
-  ['自動整形(ツールバーの分岐アイコン / /tidy [right|down])', '矢印の向きに沿って図形を並べ直す。複数選択していればその範囲だけ、していなければ全体。グループ、フレームとその中身、手で曲げた矢印でつながった図形は、形を保ったまままとめて動く。フレームの中を整えるときは中の図形を選んでから。1回のundoで戻る'],
-  [
-    '/optimize',
-    '文書内の画像を保存用に再エンコードしてファイルを小さくする。新しく貼った画像は自動で縮小されるので、これが効くのは古いファイルや取り込んだ図。縮小は非可逆だが1回のundoなので元に戻せる。SVGアイコンとGIFは対象外',
-  ],
-  [
-    '/collab',
-    'P2P共同編集ルームを開始してURLをコピー(ツールバーの 👥 でも可)。開始時にパスワードあり/なしを選ぶ: なしならURLを開いた人は誰でも参加でき、ありならURLに加えてパスワードの入力が必要(パスワードはURLに含まれないので別途伝える)。:collab off で終了',
-  ],
-  ['右クリック', 'コンテキストメニュー: テキスト編集、図形種類、色、文字サイズ、文字揃え(左/中央/右)、塗り、線種、複製、削除、重なり順、グループ化。複数選択では整列・等間隔配置も可能'],
-  ['コネクタを右クリック', '直線 / 直角、実線 / 破線、矢印の向き、ベンドポイントを編集。自己ループは出る辺・入る辺も変更可能'],
-  ['空白で右クリック', '挿入メニュー:四角/楕円/ひし形/三角形/フレーム・テキスト・画像を右クリックした位置に配置(貼り付けも同じ位置へ)'],
-  ['Ctrl+C / X / V / D', 'コピー / 切り取り / 貼り付け / 複製。フレームは中の図形ごとコピーされる'],
-  ['Ctrl+Z / Ctrl+Y・Ctrl+Shift+Z', '元に戻す / やり直す(Ctrl+Rでも可)'],
-  ['Ctrl+Alt+C', '選択中の図形(なければ全体)をPNG画像としてクリップボードにコピー(失敗時はdiagram.pngをダウンロード)'],
-  ['Ctrl+A', '全選択'],
-  ['Ctrl+G', 'グループ化 / グループ解除(トグル)'],
-  ['Ctrl+] / Ctrl+[', '選択をひとつ前面へ / 背面へ'],
-  ['マウス(✏ Auto)', '手描きすると自動判定: 丸→楕円, 角→四角, 三角→三角形(向きも判定)。作成後すぐテキスト編集'],
-  ['マウス(〰 Pen)', '手描き線をそのまま図形として残す。移動・リサイズ・色変更は他の図形と同じ'],
-  ['マウス(図形・矢印・テキストツール)', 'ドラッグした場所に描く(他の図形の上でも)。1回描くと選択ツールに戻る。続けて描くときはツールバーのボタンをダブルクリックして固定'],
-  ['空白をドラッグ', '範囲選択。囲みきったものだけが選ばれる(Shiftで追加)'],
-  ['図形をドラッグ', '移動。他図形との辺/中央揃えにスナップ。Shift=縦横まっすぐ、Ctrl=複製、Alt=吸着なし'],
-  ['緑の点(図形にマウスを乗せると出る。手描き線には出ない)', 'クリック=同じ図形を隣に作って矢印でつなぐ。ドラッグ=矢印。空白で離すと図形の候補が出て、選ぶとつながる(選ばなければ矢印だけ残る)'],
-  ['矢印の線をドラッグ', '線を曲げる。まっすぐな位置まで戻すと曲がりは消える'],
-  ['四隅 / 辺のハンドル', 'リサイズ。四隅はShiftで縦横比を固定(画像は常に固定)'],
-  ['文字の装飾(Markdown)', '図形・矢印・フレームの文字に使える: # 大見出し、## 見出し、- 箇条書き、1. 番号付き(行頭の空白2つで字下げ)、**太字**、~~取り消し~~、`コード`。編集中は記法のまま見え、確定すると整形される。改行は Shift+Enter。記号をそのまま出すには \\# や \\** のように \\ を付ける'],
-  ['グループをダブルクリック', '中に入って1つずつ選択・移動・編集。もう一度ダブルクリックで文字編集。Escで外に戻る'],
-  ['選択中に出るバー', '色・塗り・図形の種類・線と矢印・文字サイズ・グループ化をその場で変更'],
-  ['Alt+ドラッグ', '吸着なしで置く: グリッドにも揃えにもスナップせず、矢印の端も図形にくっつけない(ポインタの位置そのままに置く)'],
-  ['矢印とフレーム', 'フレームの枠線には矢印の端がくっつかない。フレーム自体につなぐときはタイトル(左上)を狙う。同じ2図形の間の矢印(A→BとB→Aなど)は自動で横に並べて重ならないようにする'],
-  ['画像追加ボタン', '画像ファイルを選んでカーソル位置に配置'],
-  ['左端のアクティビティバー', '図面(Web版)・ファイル(デスクトップ版) / フレーム / アイコン / テンプレート / プロパティの各サイドバーを開閉'],
-  [
-    'フレームサイドバー',
-    '仕事で使う枠(Pros/Cons・案の比較・課題→原因→対策・KPT・議事録・やる/やらない・緊急度×重要度・5W1H)を表として挿入。列の見出しと、観点・項目などの行名は最初から入っていて、空いているのは書き込むセルだけ。テンプレートと同じくドラッグでドロップ位置、クリックでカーソル位置に配置し、置いた直後はタイトルが編集状態になるので、テーマを書いてTabで見出し→各行へ。セルは1つずつ動かせ、外枠を動かすと表ごと移動する',
-  ],
-  ['アイコンサイドバー', 'キーワードでIconifyを検索し、セットやライセンスで絞り込み。クリックでカーソル位置、ドラッグでドロップ位置に挿入。利用時は表示されたライセンス・商標条件を確認'],
-  ['テンプレートのカテゴリ', '上部のカテゴリ(家・人・雲・木・吹き出しなど)で絞り込み。「全」ですべて表示'],
-  ['テンプレートをドラッグ', 'サイドバーのカードをキャンバスへドラッグ&ドロップで配置(クリックならカーソル位置に挿入)。いずれもひとつのグループとして追加'],
-  ['プロパティサイドバー', '選択項目の種類、位置・サイズ、色、塗り、線の太さ・線種、テキストなどを編集。コネクタの経路・矢印・自己ループや、挿入アイコンの出典も確認可能'],
-  ['ファイルサイドバー(デスクトップ版)', '作業フォルダ内の図面を開く、新規作成、複製、名前変更、削除。現在のファイルは強調表示'],
-  [
-    '図面サイドバー(Web版)',
-    'この端末に保存した複数の図面をクリックで切り替え。新規作成、複製、名前変更、削除もでき、開いている図面は強調表示。New / Open は開いている図面を上書きせず新しい図面として増える。下部のバーはブラウザの保存容量(約5MB)の使用量',
-  ],
-  [
-    'フォルダ(Web版)',
-    '「＋ フォルダ」で作成。図面の 📁 ボタンで移動でき、そこに無い名前を入力すればフォルダも同時に作られる。ヘッダのクリックで開閉、＋ でその中に新規図面、✎ で名前変更、🗑 でフォルダだけ削除(中の図面はフォルダなしに移動)。階層は1段のみ',
-  ],
-  ['画面を動かす', 'ホイール(Shiftで横) / Space+ドラッグ / 中ボタンドラッグ / Handツール(m。選択中の図形や矢印の上では、それを動かす)。右ドラッグでも動くが、ブラウザのマウスジェスチャーが有効だとそちらが優先される。何も選択していなければ矢印キーでも。図形や矢印のドラッグ中は、画面の端に寄せると自動で動く'],
-  ['ズーム', 'Ctrl+ホイール / ピンチ / + と -。Ctrl+0で100%'],
-  ['Fit ボタン / %クリック', '全体を画面に収める / ズームを100%にリセット'],
-  ['▶ ボタン / Ctrl+Enter', '発表: フレームを1枚ずつ全画面で見せる(フレームを1つ選んでいればそこから。フレームがなければ図全体を1枚として)。→ / Space / クリックで次へ、← / Shift+Space で前へ、Home / End で最初 / 最後、Escで終了して元の表示位置に戻る。順番は上→下、同じ行は左→右で、入れ子は外側→中の順。発表中は図を変更できない'],
-  ['File ▾', '新規、開く、保存、SVG / Excalidraw書き出し、Mermaid / 箇条書きのコピー、URL共有。デスクトップ版では最近使ったファイルも表示'],
-  ['PNG ボタン', '選択中の図形(なければ全体)をPNGとしてクリップボードにコピー。失敗時はdiagram.pngをダウンロード'],
-  ['空白をクリック', '図形の候補(四角/楕円/ひし形/三角形/フレーム/テキスト)を表示し、選ぶとクリックした位置に挿入(選択・手のひら・Auto・Pen・フレームツール)。四角/楕円/ひし形/三角形ツールでは候補を出さず、その図形を直接挿入(他の図形の上でも)。選択中・テキスト編集中のクリックは解除のみ。候補が出ているときにそのまま文字を打つと、その位置にテキストが入る。候補は外側のクリックかEscで閉じる'],
-  ['ダブルクリック', '空白=テキストボックスを作成して編集(四角/楕円/ひし形/三角形ツールでは1クリック目でその図形が入る), 図形・矢印=テキスト編集, グループ=中に入る'],
-  ['テキスト編集中の Tab', 'フレームの中では次のセルへ移動(Shift+Tabで前へ)。順番はタイトル→見出し→各行を左から右。フレームを挿入したら、そのままTabで表を埋められる'],
-  [
-    'ツール切替',
-    'v/1 選択, m 画面移動, s/2 Auto, 3 Pen, r/4 四角, e/5 楕円, q/6 ひし形, g/7 三角形, o/8 フレーム, a/9 矢印, t/0 テキスト',
-  ],
+const START = 'start';
+const ALL = 'all';
+
+function Keys({ combo }: { combo: string }) {
+  return (
+    <span className="help-combo">
+      {keyParts(combo).map((k, i) => (
+        <Fragment key={i}>
+          {i > 0 && <span className="help-plus">+</span>}
+          <kbd>{k}</kbd>
+        </Fragment>
+      ))}
+    </span>
+  );
+}
+
+function Item({ item }: { item: HelpItem }) {
+  return (
+    <li className="help-item">
+      <div className="help-what">
+        {item.what}
+        {item.note && <div className="help-note">{item.note}</div>}
+      </div>
+      <div className="help-how">
+        {item.how?.map((h) => <span key={h} className="help-gesture">{h}</span>)}
+        {item.keys?.map((k) => <Keys key={k} combo={k} />)}
+      </div>
+    </li>
+  );
+}
+
+function Groups({ groups }: { groups: HelpGroup[] }) {
+  return groups.map((g) => (
+    <section key={g.title} className="help-group">
+      <h4>{g.title}</h4>
+      <ul>{g.items.map((i) => <Item key={i.what} item={i} />)}</ul>
+    </section>
+  ));
+}
+
+const pointer = (x: number, y: number) => (
+  <path className="pic-pointer" d="M0 0V15L4 11.5L6.5 17L9 16L6.5 10.5H11.5Z" transform={`translate(${x} ${y})`} />
+);
+
+/** The first things to know, each a picture and the tab with the rest. */
+const STEPS: Array<{ title: string; body: ReactNode; tab: string; pic: ReactNode }> = [
+  {
+    title: '図形を置く',
+    body: '空白をクリックして、出てきた候補から選ぶ',
+    tab: 'draw',
+    pic: (
+      <>
+        <rect className="pic-menu" x="52" y="14" width="96" height="28" rx="6" />
+        <rect className="pic-shape" x="61" y="22" width="16" height="12" rx="2" />
+        <ellipse className="pic-shape" cx="100" cy="28" rx="9" ry="6.5" />
+        <path className="pic-shape" d="M131 20L140 28L131 36L122 28Z" />
+        {pointer(70, 46)}
+      </>
+    ),
+  },
+  {
+    title: '文字を書く',
+    body: <>図形をダブルクリック。<kbd>Enter</kbd> で確定、改行は <kbd>Shift</kbd>+<kbd>Enter</kbd></>,
+    tab: 'text',
+    pic: (
+      <>
+        <rect className="pic-shape" x="55" y="17" width="90" height="42" rx="4" />
+        <text x="98" y="43">受付</text>
+        <path className="pic-caret" d="M116 29V47" />
+      </>
+    ),
+  },
+  {
+    title: 'つなげて増やす',
+    body: '図形にマウスを乗せ、緑の点をクリック。ドラッグなら別の図形へ',
+    tab: 'connect',
+    pic: (
+      <>
+        <rect className="pic-shape" x="18" y="22" width="58" height="32" rx="4" />
+        <rect className="pic-shape pic-new" x="124" y="22" width="58" height="32" rx="4" />
+        <path className="pic-line" d="M84 38H121M114 33L121 38L114 43" />
+        <circle className="pic-dot" cx="80" cy="38" r="4.5" />
+        {pointer(81, 41)}
+      </>
+    ),
+  },
+  {
+    title: '文字から図を作る',
+    body: <><kbd>Ctrl</kbd>+<kbd>K</kbd> を押して <code>受付 -&gt; 審査 -&gt; 承認</code> と書く</>,
+    tab: 'text-diagram',
+    pic: (
+      <>
+        {['受付', '審査', '承認'].map((t, i) => (
+          <Fragment key={t}>
+            <rect className="pic-shape" x={12 + i * 64} y="24" width="46" height="28" rx="4" />
+            <text x={35 + i * 64} y="43">{t}</text>
+            {i > 0 && <path className="pic-line" d={`M${i * 64 - 4} 38H${i * 64 + 9}M${i * 64 + 4} 34L${i * 64 + 9} 38L${i * 64 + 4} 42`} />}
+          </Fragment>
+        ))}
+      </>
+    ),
+  },
+  {
+    title: '画面を動かす',
+    body: <>ホイールで上下、<kbd>Space</kbd>+ドラッグで自由に。<kbd>Ctrl</kbd>+ホイールで拡大</>,
+    tab: 'view',
+    pic: (
+      <>
+        <rect className="pic-shape" x="84" y="28" width="32" height="20" rx="3" />
+        <path className="pic-line" d="M100 20V6M95 11L100 6L105 11M100 56V70M95 65L100 70L105 65M76 38H56M61 33L56 38L61 43M124 38H144M139 33L144 38L139 43" />
+      </>
+    ),
+  },
+  {
+    title: '画像で渡す',
+    body: <><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>C</kbd> でコピーして、資料やチャットに貼る</>,
+    tab: 'share',
+    pic: (
+      <>
+        <rect className="pic-shape" x="28" y="16" width="56" height="44" rx="4" />
+        <path className="pic-line" d="M34 52L48 36L58 46L66 39L78 52M92 38H114M108 33L114 38L108 43" />
+        <rect className="pic-menu" x="124" y="12" width="48" height="52" rx="4" />
+        <path className="pic-line" d="M132 22H164M132 29H156" />
+        <rect className="pic-shape pic-new" x="132" y="36" width="32" height="20" rx="2" />
+      </>
+    ),
+  },
 ];
 
-export function HelpOverlay({ dispatch }: { dispatch: Dispatch<Action> }) {
+const BASICS: HelpItem[] = [
+  { what: '元に戻す', keys: ['Ctrl+Z'] },
+  { what: 'やめる・選択を外す', keys: ['Esc'] },
+  { what: '削除', keys: ['Delete'] },
+  { what: '複製', keys: ['Ctrl+D'] },
+  { what: 'コマンドを打つ', keys: ['/'] },
+  { what: 'このヘルプ', keys: ['?'] },
+];
+
+function Start({ onOpen }: { onOpen: (tab: string) => void }) {
   return (
-    <div className="help-overlay" onClick={() => dispatch({ type: 'TOGGLE_HELP' })}>
-      <div className="help-panel" onClick={(e) => e.stopPropagation()}>
-        <h2>Pochi — keys</h2>
-        <table>
-          <tbody>
-            {rows.map(([k, desc]) => (
-              <tr key={k}>
-                <td className="key">{k}</td>
-                <td>{desc}</td>
-              </tr>
+    <>
+      <div className="help-steps">
+        {STEPS.map((s) => (
+          <button key={s.tab} className="help-step" onClick={() => onOpen(s.tab)}>
+            <svg viewBox="0 0 200 76" aria-hidden="true">{s.pic}</svg>
+            <strong>{s.title}</strong>
+            <span>{s.body}</span>
+            <em>くわしく ›</em>
+          </button>
+        ))}
+      </div>
+      <section className="help-group help-basics">
+        <h4>これだけ覚えれば大丈夫</h4>
+        <ul>{BASICS.map((i) => <Item key={i.what} item={i} />)}</ul>
+      </section>
+    </>
+  );
+}
+
+export function HelpOverlay({ commands, onClose }: { commands: Command[]; onClose: () => void }) {
+  const [tab, setTab] = useState(START);
+  const [query, setQuery] = useState('');
+  const inputRef = useRef<HTMLInputElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const tabs = useMemo(() => helpTabs(commands, isDesktop), [commands]);
+  const searching = query.trim() !== '';
+  const shown = searching ? searchHelp(tabs, query) : tab === ALL ? tabs : tabs.filter((t) => t.id === tab);
+
+  useEffect(() => inputRef.current?.focus(), []);
+  useEffect(() => {
+    // Not returned: newer browsers give a promise, which React would take for a cleanup.
+    bodyRef.current?.scrollTo(0, 0);
+  }, [tab, query]);
+
+  const openTab = (id: string) => {
+    setQuery('');
+    setTab(id);
+  };
+
+  // The app's own key handling leaves fields alone, so closing from here is up to the field.
+  const onSearchKey = (e: KeyboardEvent) => {
+    if (e.nativeEvent.isComposing) return;
+    const body = bodyRef.current;
+    const page = (body?.clientHeight ?? 0) * 0.9;
+    const scroll = { ArrowDown: 48, ArrowUp: -48, PageDown: page, PageUp: -page }[e.key];
+    if (e.key === 'Escape' && query) setQuery('');
+    else if (e.key === 'Escape' || (e.key === '?' && !query)) onClose();
+    else if (scroll) body?.scrollBy(0, scroll);
+    else if (e.ctrlKey && ['s', 'o', 'd', 'f'].includes(e.key)) { /* not the browser's dialogs */ }
+    else return;
+    e.preventDefault();
+  };
+
+  return (
+    <div className="help-overlay" onClick={onClose}>
+      <div className="help-panel" role="dialog" aria-modal="true" aria-label="ヘルプ" onClick={(e) => e.stopPropagation()}>
+        <header className="help-head">
+          <h2>使い方</h2>
+          <input
+            ref={inputRef}
+            type="text"
+            value={query}
+            placeholder="やりたいこと・キーで検索(例: 複製、Ctrl+G)"
+            aria-label="ヘルプを検索"
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={onSearchKey}
+          />
+          <button className="help-close" onClick={onClose} title="閉じる (Esc)" aria-label="閉じる">✕</button>
+        </header>
+        <div className="help-main">
+          <nav className="help-tabs">
+            {[{ id: START, label: 'はじめに' }, ...tabs, { id: ALL, label: 'すべて' }].map((t) => (
+              <button
+                key={t.id}
+                className={!searching && t.id === tab ? 'active' : ''}
+                aria-current={!searching && t.id === tab ? 'page' : undefined}
+                onClick={() => openTab(t.id)}
+              >
+                {t.label}
+              </button>
             ))}
-          </tbody>
-        </table>
-        <p className="help-foot">? または Esc で閉じる</p>
+          </nav>
+          <div className="help-body" ref={bodyRef}>
+            {!searching && tab === START ? (
+              <Start onOpen={openTab} />
+            ) : (
+              shown.map((t) => (
+                <div key={t.id} className="help-section">
+                  {(searching || tab === ALL) && <h3>{t.label}</h3>}
+                  <Groups groups={t.groups} />
+                </div>
+              ))
+            )}
+            {searching && !shown.length && <p className="help-none">「{query.trim()}」は見つかりませんでした</p>}
+          </div>
+        </div>
+        <footer className="help-foot">
+          <kbd>?</kbd> でいつでも開く<span>·</span><kbd>Esc</kbd> で閉じる
+        </footer>
       </div>
     </div>
   );

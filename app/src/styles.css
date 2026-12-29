@@ -1400,43 +1400,342 @@ textarea[data-vim]:not([data-vim='insert'])::selection {
 }
 
 .help-panel {
+  display: flex;
+  flex-direction: column;
+  width: min(880px, calc(100vw - 32px));
+  height: min(680px, calc(100vh - 32px));
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: 10px;
-  padding: 18px 24px;
-  max-width: 560px;
-  max-height: 80vh;
-  overflow: auto;
+  overflow: hidden;
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
 }
 
-.help-panel h2 {
-  margin: 0 0 12px;
-  font-size: 16px;
-  color: var(--accent);
+.help-panel button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  cursor: pointer;
 }
 
-.help-panel table {
-  border-collapse: collapse;
-  width: 100%;
+.help-panel button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
-.help-panel td {
-  padding: 4px 8px;
-  border-bottom: 1px solid var(--border);
-  font-size: 13px;
+.help-panel ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
 }
 
-.help-panel .key {
-  font-family: ui-monospace, Consolas, monospace;
-  color: var(--cursor);
+.help-panel kbd {
+  display: inline-block;
+  min-width: 22px;
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--text);
+  font: 600 11px/1.3 ui-monospace, Consolas, monospace;
+  text-align: center;
   white-space: nowrap;
 }
 
-.help-foot {
-  margin: 10px 0 0;
+.help-head {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 12px 12px 12px 20px;
+  border-bottom: 1px solid var(--border);
+}
+
+.help-head h2 {
+  margin: 0;
+  font-size: 16px;
+  white-space: nowrap;
+}
+
+.help-head input {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+
+.help-head input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.help-panel .help-close {
+  width: 30px;
+  height: 30px;
+  border-radius: 5px;
+  color: var(--muted);
+}
+
+.help-panel .help-close:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.help-main {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.help-tabs {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  gap: 2px;
+  width: 136px;
+  padding: 12px 8px;
+  border-right: 1px solid var(--border);
+  overflow: auto;
+  scrollbar-width: none;
+}
+
+.help-panel .help-tabs button {
+  flex-shrink: 0;
+  padding: 7px 12px;
+  border-radius: 5px;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.help-panel .help-tabs button:hover {
+  background: var(--hover);
+}
+
+.help-panel .help-tabs button.active {
+  background: var(--active-bg);
+  color: var(--active-text);
+  font-weight: 600;
+}
+
+.help-body {
+  flex: 1;
+  min-width: 0;
+  padding: 16px 20px 24px;
+  overflow: auto;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+
+.help-section + .help-section {
+  margin-top: 28px;
+}
+
+.help-section h3 {
+  margin: 0 0 10px;
+  font-size: 15px;
+}
+
+.help-group + .help-group {
+  margin-top: 20px;
+}
+
+.help-group h4 {
+  margin: 0 0 2px;
+  color: var(--accent);
+  font-size: 12px;
+}
+
+.help-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.help-what {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.6;
+}
+
+.help-note {
   color: var(--muted);
   font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.help-how {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 4px 8px;
+  max-width: 48%;
+}
+
+.help-combo {
+  white-space: nowrap;
+}
+
+.help-plus {
+  margin: 0 3px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.help-gesture {
+  padding: 1px 8px;
+  border-radius: 4px;
+  background: var(--hover);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.help-steps {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+}
+
+.help-panel .help-step {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  text-align: left;
+  line-height: 1.7;
+}
+
+.help-panel .help-step:hover {
+  border-color: var(--accent);
+}
+
+.help-step svg {
+  width: 100%;
+  margin-bottom: 4px;
+  border-radius: 5px;
+  background: var(--bg);
+}
+
+.help-step strong {
+  font-size: 14px;
+}
+
+.help-step span {
+  flex: 1;
+  font-size: 12px;
+}
+
+.help-step code {
+  font-family: ui-monospace, Consolas, monospace;
+  color: var(--cursor);
+}
+
+.help-step em {
+  color: var(--accent);
+  font-size: 12px;
+  font-style: normal;
+}
+
+.help-step text {
+  fill: var(--shape-text);
+  font-size: 14px;
+  text-anchor: middle;
+}
+
+.pic-shape {
+  fill: var(--shape-fill);
+  stroke: var(--shape-stroke);
+  stroke-width: 1.5;
+}
+
+.pic-new {
+  stroke: var(--accent);
+}
+
+.pic-menu {
+  fill: var(--panel);
+  stroke: var(--border);
+}
+
+.pic-line {
+  fill: none;
+  stroke: var(--shape-stroke);
+  stroke-width: 1.5;
+}
+
+.pic-caret {
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+
+.pic-dot {
+  fill: var(--connect);
+}
+
+.pic-pointer {
+  fill: var(--text);
+  stroke: var(--bg);
+}
+
+.help-basics {
+  margin-top: 20px;
+}
+
+.help-basics ul {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  column-gap: 28px;
+}
+
+.help-none {
+  margin: 48px 0;
+  color: var(--muted);
+  text-align: center;
+}
+
+.help-foot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+@media (max-width: 760px) {
+  .help-main {
+    flex-direction: column;
+  }
+
+  .help-tabs {
+    flex-direction: row;
+    width: auto;
+    padding: 6px 8px;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .help-steps {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+@media (max-width: 480px) {
+  .help-steps,
+  .help-basics ul {
+    grid-template-columns: 1fr;
+  }
 }
 
 /* collab room dialog (password choice on start, password entry on join) */

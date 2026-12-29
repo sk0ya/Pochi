@@ -320,6 +320,7 @@ app/src/
   state/     reducer = 操作のステートマシン+ undo履歴
   input →    キーはApp.tsxのグローバルリスナーで捕捉し reducer にKEYアクションで流す
   commands.ts コマンド表の型と候補の絞り込み(表の中身はApp.tsx)
+  help.ts    ヘルプの中身と検索(コマンドの一覧はコマンド表から作る)。操作を変えたらここも直す
   components Canvas(SVG描画+マウス), StatusBar, Toolbar, TextBar(文字で描く欄), SelectionBar(選択中に出るバー), TextEditOverlay, HelpOverlay,
              Presentation(発表)
   bridge.ts  ネイティブホストへの postMessage ブリッジ。起動時の `hello` ハンドシェイクで

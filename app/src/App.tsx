@@ -1778,7 +1778,7 @@ export default function App() {
         onSearch={search}
         viewportCenter={viewportCenter}
       />
-      {state.showHelp && <HelpOverlay dispatch={dispatch} />}
+      {state.showHelp && <HelpOverlay commands={commands} onClose={() => dispatch({ type: 'TOGGLE_HELP' })} />}
       {presentation.view}
       {collabPrompt && (
         <CollabDialog
