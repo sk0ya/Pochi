@@ -10,6 +10,7 @@ import {
   wrapLabel,
 } from '../model/doc';
 import { FONT_LINE_H, FONT_SIZE_PX } from '../model/types';
+import { isTextEntry } from '../dom';
 import type { Action, EditorState } from '../state/reducer';
 
 /** Border + padding of `.text-edit` in styles.css, in screen px. Under the global
@@ -23,7 +24,13 @@ const CHROME_PX = 5.5;
 const CONNECTOR_BOX_W = 160;
 const CONNECTOR_BOX_H = 40;
 
-/** Textarea floated over the shape being edited (insert mode). */
+/** Textarea floated over the shape being edited (insert mode).
+ *
+ * With vim mode off it is also there — focused but invisible — whenever exactly one item is
+ * selected, so that simply starting to type writes into it. It has to be the *same* element
+ * before and after that first keystroke: an IME starts composing in whatever has the focus, and
+ * swapping in an editor at that point would lose the first character of anything typed in
+ * Japanese. While armed it leaves every other key to the canvas (see isTextEntry in dom.ts). */
 export function TextEditOverlay({
   state,
   dispatch,
@@ -32,7 +39,14 @@ export function TextEditOverlay({
   dispatch: Dispatch<Action>;
 }) {
   const ref = useRef<HTMLTextAreaElement>(null);
-  const id = state.editingId;
+  const editing = state.mode === 'insert';
+  // The item just written in. It stays selected but isn't armed again until it's clicked:
+  // having finished a label, the next letter is a shortcut (R for another box), not more text.
+  const [finishedId, setFinishedId] = useState<string | null>(null);
+  const only = state.selectedIds.length === 1 ? state.selectedIds[0] : null;
+  const armedId =
+    !state.vim && state.mode === 'normal' && !state.showHelp && only !== finishedId ? only : null;
+  const id = editing ? state.editingId : armedId;
   const shape = id ? findShape(state.doc, id) : undefined;
   const conn = id ? state.doc.connectors.find((c) => c.id === id) : undefined;
   // What's in the textarea right now, mirrored here only to size the box below. The textarea
@@ -40,20 +54,62 @@ export function TextEditOverlay({
   // would put React between an IME and its own composition buffer.
   const [text, setText] = useState('');
 
+  // The value is uncontrolled, so a label changed from outside (undo, the sidebar, a peer)
+  // needs a fresh textarea — but never in the middle of an edit, which would drop it.
+  const label = shape?.label ?? conn?.label ?? '';
+  const mount = useRef({ id, key: '' });
+  if (!editing || mount.current.id !== id) mount.current = { id, key: `${id}:${label}` };
+  const mountKey = mount.current.key;
+
   useEffect(() => {
     const ta = ref.current;
     if (!ta) return;
     setText(ta.value);
-    ta.focus();
+    // Arming is a convenience and never takes the focus away from a field in use.
+    if (!editing && isTextEntry(document.activeElement)) return;
+    ta.focus({ preventScroll: true });
     // Caret at the end, not the whole label selected. This editor opens over an *existing*
     // label as often as a fresh shape (double-click, `i`, F2, the context menu), and with
     // everything selected the first keystroke silently replaced a label the user only meant to
     // extend. Ctrl+A is still there for a deliberate replace.
     const end = ta.value.length;
     ta.setSelectionRange(end, end);
-  }, [id]);
+    // Deliberately not on `editing`: armed → editing keeps the element, caret and all.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mountKey]);
 
-  if (state.mode !== 'insert' || (!shape && !conn)) return null;
+  // An armed editor the double-click's own press just took the focus from is the same element
+  // when it turns into the real one, so the mount effect above doesn't run again for it.
+  useEffect(() => {
+    const ta = ref.current;
+    if (editing && ta && document.activeElement !== ta) ta.focus({ preventScroll: true });
+  }, [editing]);
+
+  useEffect(() => {
+    if (finishedId && only !== finishedId) setFinishedId(null);
+  }, [finishedId, only]);
+  // On release, not press: the press is what ends an edit in progress (by blurring it).
+  useEffect(() => {
+    const clear = () => setFinishedId(null);
+    window.addEventListener('mouseup', clear);
+    return () => window.removeEventListener('mouseup', clear);
+  }, []);
+
+  // Pressing on the canvas takes the focus off the armed editor even when the selection stays
+  // the same (dragging the selected shape, clicking it again), so it's handed back afterwards.
+  useEffect(() => {
+    if (editing || !id) return;
+    const refocus = () =>
+      setTimeout(() => {
+        if (!document.activeElement || document.activeElement === document.body) {
+          ref.current?.focus({ preventScroll: true });
+        }
+      });
+    window.addEventListener('mouseup', refocus);
+    return () => window.removeEventListener('mouseup', refocus);
+  }, [editing, id]);
+
+  if (!id || (!shape && !conn)) return null;
 
   const { view } = state;
   const fontSize = shape?.fontSize ?? conn?.fontSize;
@@ -114,9 +170,17 @@ export function TextEditOverlay({
     // (`labelBox`, which counts in FONT_LINE_H) is the box the text actually occupies here.
     lineHeight: `${FONT_LINE_H[fontSize ?? 'm'] * view.scale}px`,
     ...(textAlign ? { textAlign } : {}),
+    ...(editing ? {} : { opacity: 0, pointerEvents: 'none' }),
+  };
+
+  /** First sign of typing into a merely selected item: from here on it's being edited. */
+  const begin = () => {
+    if (!editing) dispatch({ type: 'START_INSERT', id });
   };
 
   const commit = () => {
+    if (!editing) return;
+    setFinishedId(id);
     dispatch({ type: 'INSERT_COMMIT', label: ref.current?.value ?? '', id: id ?? undefined });
   };
 
@@ -124,18 +188,22 @@ export function TextEditOverlay({
     <textarea
       // Remount per edited item: the value is uncontrolled, so without this a second edit
       // opened without leaving insert mode would keep the previous item's text.
-      key={id}
+      key={mountKey}
       ref={ref}
       className="text-edit"
+      data-armed={!editing}
+      aria-hidden={!editing}
       style={style}
-      defaultValue={shape?.label ?? conn?.label ?? ''}
+      defaultValue={label}
+      onCompositionStart={begin}
       onInput={(e) => {
-        const label = e.currentTarget.value;
-        setText(label);
-        dispatch({ type: 'INSERT_AUTOSIZE', label });
+        begin();
+        const typed = e.currentTarget.value;
+        setText(typed);
+        dispatch({ type: 'INSERT_AUTOSIZE', label: typed });
       }}
       onKeyDown={(e) => {
-        if (e.nativeEvent.isComposing) return;
+        if (!editing || e.nativeEvent.isComposing) return;
         // Esc *commits* here, unlike the draw/move/resize modes where it cancels — this
         // deliberately follows vim, whose insert mode also keeps what you typed on the way out.
         // The whole point of the auto-recognise and double-click flows is "shape appears, type,

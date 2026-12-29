@@ -867,9 +867,16 @@ export function translateItems(doc: Doc, ids: string[], dx: number, dy: number):
   return {
     shapes: doc.shapes.map((s) => (sel.has(s.id) ? { ...s, x: s.x + dx, y: s.y + dy } : s)),
     connectors: doc.connectors.map((c) => {
-      if (!sel.has(c.id)) return c;
+      const moves = (e: Endpoint): boolean => sel.has(e.shapeId ?? c.id);
+      // Bend points belong to the space between the two ends: they travel along only when
+      // both ends do, and stay put when just one end is being pulled around.
+      const bends =
+        c.waypoints?.length && moves(c.from) && moves(c.to)
+          ? { waypoints: c.waypoints.map((p) => ({ x: p.x + dx, y: p.y + dy })) }
+          : null;
+      if (!sel.has(c.id)) return bends ? { ...c, ...bends } : c;
       const move = (e: Endpoint): Endpoint => (e.shapeId ? e : { x: e.x + dx, y: e.y + dy });
-      return { ...c, from: move(c.from), to: move(c.to) };
+      return { ...c, from: move(c.from), to: move(c.to), ...bends };
     }),
   };
 }
@@ -1001,35 +1008,16 @@ function segsIntersect(a: Pt, b: Pt, c: Pt, d: Pt): boolean {
   return d1 > 0 !== d2 > 0 && d3 > 0 !== d4 > 0;
 }
 
-function segIntersectsRect(a: Pt, b: Pt, r: Rect): boolean {
-  const inside = (p: Pt) => p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h;
-  if (inside(a) || inside(b)) return true;
-  const corners = [
-    { x: r.x, y: r.y },
-    { x: r.x + r.w, y: r.y },
-    { x: r.x + r.w, y: r.y + r.h },
-    { x: r.x, y: r.y + r.h },
-  ];
-  for (let i = 0; i < 4; i++) {
-    if (segsIntersect(a, b, corners[i], corners[(i + 1) % 4])) return true;
-  }
-  return false;
-}
-
-/** Ids of shapes and connectors touching the rectangle (marquee selection). */
+/** Ids of shapes and connectors lying entirely inside the rectangle (marquee selection).
+ * Containment rather than mere contact, so sweeping up a few cards inside a frame doesn't also
+ * pick up the frame around them, nor a neighbour whose corner the rectangle grazed. */
 export function itemsInRect(doc: Doc, r: Rect): string[] {
   const ids: string[] = [];
   for (const s of doc.shapes) {
-    if (s.x < r.x + r.w && s.x + s.w > r.x && s.y < r.y + r.h && s.y + s.h > r.y) ids.push(s.id);
+    if (s.x >= r.x && s.x + s.w <= r.x + r.w && s.y >= r.y && s.y + s.h <= r.y + r.h) ids.push(s.id);
   }
   for (const c of doc.connectors) {
-    const path = connectorPath(doc, c);
-    for (let j = 0; j < path.length - 1; j++) {
-      if (segIntersectsRect(path[j], path[j + 1], r)) {
-        ids.push(c.id);
-        break;
-      }
-    }
+    if (connectorPath(doc, c).every((p) => withinBBox(r, p))) ids.push(c.id);
   }
   return ids;
 }
@@ -1353,6 +1341,16 @@ export function setConnectorWaypoint(doc: Doc, id: string, index: number, p: Pt)
 export function insertConnectorWaypoint(doc: Doc, id: string, p: Pt): Doc {
   const c = findConnector(doc, id);
   if (!c) return doc;
+  const waypoints = (c.waypoints ?? []).slice();
+  waypoints.splice(waypointIndexAt(doc, c, p), 0, p);
+  return {
+    ...doc,
+    connectors: doc.connectors.map((x) => (x.id === id ? { ...x, waypoints } : x)),
+  };
+}
+
+/** Where in `c.waypoints` a bend point inserted at `p` goes. */
+export function waypointIndexAt(doc: Doc, c: Connector, p: Pt): number {
   const path = connectorPath(doc, c);
   let bestSeg = 0;
   let bestDist = Infinity;
@@ -1365,12 +1363,21 @@ export function insertConnectorWaypoint(doc: Doc, id: string, p: Pt): Doc {
   }
   // bestSeg indexes into `path` (border points + existing waypoints); the new
   // waypoint's index within c.waypoints is bestSeg (path[0] is the border, not a waypoint).
-  const waypoints = (c.waypoints ?? []).slice();
-  waypoints.splice(bestSeg, 0, p);
-  return {
-    ...doc,
-    connectors: doc.connectors.map((x) => (x.id === id ? { ...x, waypoints } : x)),
-  };
+  return Math.min(bestSeg, c.waypoints?.length ?? 0);
+}
+
+/** Drop bend point `index` if the connector runs within `tol` of it anyway — dragging a bend
+ * back onto the line is how it's straightened out again. */
+export function dropFlatWaypoint(doc: Doc, id: string, index: number, tol: number): Doc {
+  const c = findConnector(doc, id);
+  const p = c?.waypoints?.[index];
+  if (!c || !p) return doc;
+  const rest = c.waypoints!.filter((_, i) => i !== index);
+  const without = { ...c, waypoints: rest.length ? rest : undefined };
+  const next = { ...doc, connectors: doc.connectors.map((x) => (x.id === id ? without : x)) };
+  const path = connectorPath(next, without);
+  const near = path.slice(1).some((b, i) => distToSegment(p, path[i], b) <= tol);
+  return near ? next : doc;
 }
 
 /** Remove all manual bend points from a connector. */

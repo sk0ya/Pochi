@@ -20,6 +20,7 @@ import { ActivityBar } from './components/ActivityBar';
 import type { PanelId } from './components/ActivityBar';
 import { Canvas } from './components/Canvas';
 import { FilesSidebar } from './components/FilesSidebar';
+import { SelectionBar } from './components/SelectionBar';
 import { CollabDialog } from './components/CollabDialog';
 import type { CollabPrompt } from './components/CollabDialog';
 import { ContextMenu } from './components/ContextMenu';
@@ -34,6 +35,7 @@ import { TemplateSidebar } from './components/TemplateSidebar';
 import { TextEditOverlay } from './components/TextEditOverlay';
 import { Toolbar } from './components/Toolbar';
 import { docToExcalidraw, excalidrawToDoc } from './excalidraw';
+import { isArmedEditor, isTextEntry } from './dom';
 import * as library from './library';
 import type { LibraryEntry, LibraryIndex } from './library';
 import { subsetDoc } from './model/doc';
@@ -46,7 +48,7 @@ import { copySvgAsPng } from './pngClipboard';
 import { decodeShareDoc, encodeShareDoc, fromCompactDoc, SHARE_URL_WARN_CHARS, toCompactDoc } from './share';
 import type { CompactDoc } from './share';
 import { IMAGE_MAX_DIM, initialState, isDirty, parseClipboard, reduce, serializeClipboard } from './state/reducer';
-import type { EditorState } from './state/reducer';
+import type { Action, EditorState } from './state/reducer';
 
 const AUTOSAVE_KEY = 'pochi.autosave';
 const VIM_KEY = 'pochi.vim';
@@ -264,7 +266,7 @@ function parseExportTheme(arg: string | undefined): ExportTheme | undefined | nu
 const HANDLED = new Set([
   'h', 'j', 'k', 'l', 'r', 'e', 'q', 'g', 'w', 'b', 'a', 'f', 't', 'i', 'v', 's', 'd', 'x', 'y', 'p', 'u', 'o',
   'n', 'N', '.', 'm', "'",
-  'Enter', 'Escape', '?',
+  'Enter', 'Escape', 'F2', '?',
   'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Delete', 'Backspace',
   '0', '1', '2', '3', '4', '5', '6', '7', '8', '9',
 ]);
@@ -323,6 +325,33 @@ export default function App() {
     const r = canvasRef.current?.getBoundingClientRect();
     return { screenW: r?.width ?? window.innerWidth, screenH: r?.height ?? window.innerHeight };
   }, []);
+  /** The part of the canvas on screen, in world coordinates. */
+  const visibleRect = useCallback(() => {
+    const { screenW, screenH } = viewport();
+    const { view } = stateRef.current;
+    return { x: -view.x / view.scale, y: -view.y / view.scale, w: screenW / view.scale, h: screenH / view.scale };
+  }, [viewport]);
+  /** Where to put something inserted without pointing at a spot: undefined (the reducer's own
+   * default, the last place clicked) if that's on screen, else the middle of the screen. In
+   * vim mode it's always the cursor, which is drawn and deliberately placed. */
+  const insertPoint = useCallback((): Pt | undefined => {
+    const s = stateRef.current;
+    const v = visibleRect();
+    const { x, y } = s.cursor;
+    if (s.vim || (x >= v.x && x <= v.x + v.w && y >= v.y && y <= v.y + v.h)) return undefined;
+    return { x: v.x + v.w / 2, y: v.y + v.h / 2 };
+  }, [visibleRect]);
+  /** `dispatch` for the insert sidebars: a card that was clicked rather than dragged names no
+   * place, so it gets one that can be seen. */
+  const insertDispatch = useCallback(
+    (action: Action) => {
+      const placeless =
+        (action.type === 'INSERT_TEMPLATE' || action.type === 'INSERT_FRAMEWORK' || action.type === 'ADD_IMAGE') &&
+        !action.at;
+      dispatch(placeless ? { ...action, at: insertPoint() } : action);
+    },
+    [insertPoint],
+  );
   /** Canvas-local centre point, for the zoom actions that anchor on it (ZOOM/RESET_ZOOM take
    * `center` in canvas coordinates — see the wheel handler in Canvas.tsx). */
   const viewportCenter = useCallback(() => {
@@ -1135,8 +1164,8 @@ export default function App() {
     const scale = Math.min(1, IMAGE_MAX_DIM / Math.max(dims.w, dims.h, 1));
     const w = Math.max(GRID, Math.round((dims.w * scale) / GRID) * GRID);
     const h = Math.max(GRID, Math.round((dims.h * scale) / GRID) * GRID);
-    dispatch({ type: 'ADD_IMAGE', src: stored?.src ?? dataUrl, w, h, at });
-  }, []);
+    dispatch({ type: 'ADD_IMAGE', src: stored?.src ?? dataUrl, w, h, at: at ?? insertPoint() });
+  }, [insertPoint]);
 
   /* `:optimize` — re-encode the bitmaps a document already contains, for the images that
    * predate the insert-time re-encode above (an older file, an Excalidraw import, a share link
@@ -1276,13 +1305,15 @@ export default function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing) return;
       const s = stateRef.current;
-      const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+      if (isTextEntry(e.target)) return;
       if (s.mode === 'insert' || s.mode === 'command' || s.mode === 'search') return;
       if (s.contextMenu) {
         dispatch({ type: 'CONTEXT_MENU_CLOSE' });
         if (e.key === 'Escape') return;
       }
+      // One item selected (vim off): characters are its text, not shortcuts. Left alone here,
+      // they land in the armed editor, which takes it from there (see TextEditOverlay).
+      if (isArmedEditor(e.target) && e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) return;
       // HINT mode needs the full alphabet for two-letter labels, not just the
       // fixed HANDLED set below.
       if (s.mode === 'hint') {
@@ -1333,6 +1364,16 @@ export default function App() {
       // has direct access to what's actually on the OS clipboard right now,
       // so it can pick correctly between an image, our own shape copy, or
       // fresh external text without guessing).
+      if (e.ctrlKey && e.key === 'x') {
+        e.preventDefault();
+        dispatch({ type: 'CUT' });
+        return;
+      }
+      if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (s.mode === 'normal') dispatch({ type: 'REDO' });
+        return;
+      }
       if (e.ctrlKey && e.key === 'd') {
         e.preventDefault();
         dispatch({ type: 'DUPLICATE' });
@@ -1418,8 +1459,7 @@ export default function App() {
   /* paste an image or plain text from the OS clipboard */
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+      if (isTextEntry(e.target)) return;
       const items = e.clipboardData?.items;
       if (!items) return;
       const imageItem = Array.from(items).find((it) => it.type.startsWith('image/'));
@@ -1439,15 +1479,15 @@ export default function App() {
       const clip = parseClipboard(text);
       if (clip) {
         e.preventDefault();
-        dispatch({ type: 'PASTE_CLIP', clip });
+        dispatch({ type: 'PASTE_CLIP', clip, view: visibleRect() });
         return;
       }
       e.preventDefault();
-      dispatch({ type: 'ADD_TEXT', text });
+      dispatch({ type: 'ADD_TEXT', text, at: insertPoint() });
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
-  }, [addImageFromDataUrl]);
+  }, [addImageFromDataUrl, insertPoint, visibleRect]);
 
   return (
     <div className="app">
@@ -1482,7 +1522,7 @@ export default function App() {
           showFiles={canManageFiles || useDocLibrary}
           filesLabel={canManageFiles ? 'ファイル' : '図面'}
         />
-        {activePanel === 'frameworks' && <FrameworkSidebar theme={theme} dispatch={dispatch} />}
+        {activePanel === 'frameworks' && <FrameworkSidebar theme={theme} dispatch={insertDispatch} />}
         {activePanel === 'files' && useDocLibrary && (
           <DocsSidebar
             index={docIndex}
@@ -1509,12 +1549,13 @@ export default function App() {
             onFileDeleted={onFileDeleted}
           />
         )}
-        {activePanel === 'templates' && <TemplateSidebar theme={theme} dispatch={dispatch} />}
-        <IconSidebar dispatch={dispatch} hidden={activePanel !== 'icons'} />
+        {activePanel === 'templates' && <TemplateSidebar theme={theme} dispatch={insertDispatch} />}
+        <IconSidebar dispatch={insertDispatch} hidden={activePanel !== 'icons'} />
         {activePanel === 'properties' && <PropertiesSidebar state={state} dispatch={dispatch} />}
         <div className="canvas-wrap">
           <Canvas state={state} dispatch={dispatch} svgRef={canvasRef} />
           <RemoteCursors cursors={peerCursors} view={state.view} />
+          <SelectionBar state={state} dispatch={dispatch} />
           <TextEditOverlay state={state} dispatch={dispatch} />
           <ContextMenu state={state} dispatch={dispatch} onInsertImage={(at) => void importImage(at)} />
         </div>

@@ -7,6 +7,9 @@ import {
   connectorLabelPos,
   connectorPath,
   edgeResizeHandles,
+  itemsInRect,
+  groupMembers,
+  waypointIndexAt,
   findConnector,
   findShape,
   FRAME_BORDER_BAND,
@@ -15,8 +18,6 @@ import {
   frameBorderOrLabel,
   freedrawPathD,
   isSelfLoop,
-  resizeAnchor,
-  resizeHandlePoint,
   resolveEndpoint,
   shapeAt,
   shapeLabelPosition,
@@ -27,6 +28,7 @@ import { fillTint, FLAT_FILL_DEFAULT, readableTextColor } from '../model/palette
 import { decodeIconDrag, fetchIconDataUrl, ICON_DRAG_MIME, iconAttributionTooltip } from '../model/icons';
 import { FRAMEWORK_DRAG_MIME } from '../model/frameworks';
 import { TEMPLATE_DRAG_MIME } from '../model/templates';
+import { isTextEntry } from '../dom';
 import type { Connector, FontSize, Pt, Shape } from '../model/types';
 import { FONT_LINE_H, FONT_SIZE_PX, GRID, snap, STROKE_WIDTH_BASE } from '../model/types';
 import type { Action, EditorState } from '../state/reducer';
@@ -277,7 +279,7 @@ function ShapeView({
   // With the arrow tool active, dragging the shape body starts a new arrow
   // from it instead of moving it (see onMouseDown), so the dot-matching
   // "alias" cursor is the honest affordance here, not "move".
-  const bodyCursor = tool === 'arrow' ? 'alias' : 'move';
+  const bodyCursor = tool === 'arrow' ? 'alias' : INSERT_TOOLS.has(tool) ? 'crosshair' : 'move';
   return (
     <g data-id={s.id} style={{ cursor: bodyCursor }}>
       {s.iconAttribution && <title>{iconAttributionTooltip(s.iconAttribution)}</title>}
@@ -494,7 +496,25 @@ function shapeNear(doc: { shapes: Shape[] }, p: Pt, margin: number, band: number
 }
 
 /** Tooltip shown while hovering a connect dot. */
-const CONNECT_DOT_TITLE = 'ドラッグして矢印を作成';
+const CONNECT_DOT_TITLE = 'クリックで隣に図形を追加 / ドラッグで矢印';
+
+/** Tools that draw one thing wherever the drag starts, on top of a shape or not. */
+const INSERT_TOOLS = new Set<string>(['rect', 'ellipse', 'diamond', 'triangle', 'frame', 'text']);
+
+/** How close (screen px) to the straight run a dragged bend snaps back out of existence. */
+const BEND_FLAT_PX = 6;
+
+/** The four corner resize handles: which way each grows, and the opposite corner it pivots on. */
+const CORNERS = [
+  { key: 'nw', x: -1, y: -1 },
+  { key: 'ne', x: 1, y: -1 },
+  { key: 'sw', x: -1, y: 1 },
+  { key: 'se', x: 1, y: 1 },
+] as const;
+const cornerPoint = (b: { x: number; y: number; w: number; h: number }, x: number, y: number): Pt => ({
+  x: x > 0 ? b.x + b.w : b.x,
+  y: y > 0 ? b.y + b.h : b.y,
+});
 
 /** Points (already pushed outward by `offset`) where connect dots sit for a
  * hovered shape: the four edge midpoints for box-ish shapes — which are also
@@ -675,10 +695,14 @@ interface DragState {
    * the corner handle's shape-aware anchor, or an edge handle's opposite edge. */
   resizeAnchorPt?: Pt;
   moved: boolean;
-  /** kind === 'marquee': whether it started as a shift/ctrl+drag, so a click-without-move
-   * on mouseup should toggle the hit item (per shift-click semantics) rather than clear
-   * the selection like a plain click. */
-  marqueeShift?: boolean;
+  /** Shift/Ctrl was down at the press. On empty canvas the marquee then adds to the selection;
+   * on an item, releasing without moving toggles it in the selection. */
+  extend?: boolean;
+  /** A press on an item with Shift/Ctrl: nothing has been told to the reducer yet, because
+   * whether this is a toggle, a straight-line move or a copy is only known once it moves. */
+  pending?: 'move' | 'copy';
+  /** kind === 'arrowdrag': the shape whose connect dot was pressed. */
+  dot?: string;
 }
 
 /** Minimal shape of a mousedown event that {@link Canvas}'s pointer-down handler
@@ -697,6 +721,8 @@ interface DragMoveInfo {
   clientY: number;
   /** Alt = free placement (no grid snap, no attaching); see EditorState.free. */
   altKey?: boolean;
+  /** Shift = constrain: straight-line move, or keep the aspect ratio while resizing. */
+  shiftKey?: boolean;
 }
 interface DragUpInfo extends DragMoveInfo {
   button: number;
@@ -726,12 +752,14 @@ export function Canvas({
   // Where and when the last plain click landed, for the double-click detection in
   // `clickAt` below (see DOUBLE_CLICK_MS).
   const lastClick = useRef<{ t: number; x: number; y: number } | null>(null);
-  // What the press in progress is already doing, captured on mousedown because by mouseup it
-  // has closed the menu and cleared the selection. 'dismiss' (clearing a selection,
-  // leaving a text editor) keeps a shape tool from inserting on the same click, but the
-  // picker still opens: it commits to nothing, and a click that shows nothing reads as missed.
-  // 'busy' (closing the picker or the right-click menu, a transient mode) rules out both.
-  const pressRole = useRef<'free' | 'dismiss' | 'busy'>('free');
+  // When `clickAt` last acted on a double-click, so the DOM's own `dblclick` for the same pair
+  // doesn't act on it again (one level further into a group each time).
+  const lastDouble = useRef(-Infinity);
+  // Whether the press in progress already has a job — clearing a selection, leaving a text
+  // editor, closing a menu or the picker, ending a transient mode. Such a click does only that:
+  // it neither opens the shape picker nor inserts a shape. Captured on mousedown because by
+  // mouseup the press itself has closed the menu and cleared the selection.
+  const pressDismisses = useRef(false);
   const [hoverId, setHoverId] = useState<string | null>(null);
   const [guides, setGuides] = useState<{ vx?: number; hy?: number }>({});
   // Mirrors `space`/pan-drag state into React state purely so the canvas
@@ -747,8 +775,7 @@ export function Canvas({
 
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement | null;
-      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return;
+      if (isTextEntry(e.target)) return;
       if (e.key === ' ') {
         space.current = true;
         setSpaceDown(true);
@@ -842,6 +869,18 @@ export function Canvas({
 
   const selectedShapeIds = state.selectedIds.filter((id) => findShape(doc, id));
   const selectedBox = selectedShapeIds.length ? bboxOf(doc, selectedShapeIds) : null;
+  const enteredBox = state.enteredGroup ? bboxOf(doc, groupMembers(doc, state.enteredGroup)) : null;
+  /** What the marquee holds so far, lit up as it's dragged rather than only on release. */
+  const sweeping = new Set(
+    state.marquee
+      ? itemsInRect(doc, {
+          x: Math.min(state.marquee.a.x, state.marquee.b.x),
+          y: Math.min(state.marquee.a.y, state.marquee.b.y),
+          w: Math.abs(state.marquee.b.x - state.marquee.a.x),
+          h: Math.abs(state.marquee.b.y - state.marquee.a.y),
+        })
+      : [],
+  );
   const hoverShape = hoverId ? findShape(doc, hoverId) : undefined;
   const selectedConnector =
     state.selectedIds.length === 1 ? findConnector(doc, state.selectedIds[0]) : undefined;
@@ -864,12 +903,8 @@ export function Canvas({
   });
 
   const onMouseDown = (e: PointerDownInfo, replayed = false) => {
-    pressRole.current =
-      mode !== 'normal' || state.contextMenu
-        ? 'busy'
-        : replayed || state.selectedIds.length > 0
-          ? 'dismiss'
-          : 'free';
+    pressDismisses.current =
+      replayed || mode !== 'normal' || !!state.contextMenu || state.selectedIds.length > 0;
     if (mode === 'insert') {
       pendingInsertMouseDown.current = {
         clientX: e.clientX,
@@ -895,16 +930,10 @@ export function Canvas({
     if (e.button !== 0) return;
     // Keyboard-initiated draw/arrow pending: mouseup confirms, no drag here.
     if (mode === 'draw' || mode === 'arrow') return;
-    // Shift/Ctrl+drag = rubber-band multi-select (shift/ctrl+click toggles on mouseup).
-    if (e.shiftKey || e.ctrlKey) {
-      drag.current = { ...newDrag('marquee', e), marqueeShift: true };
-      dispatch({ type: 'MARQUEE_START', p: toWorld(e) });
-      return;
-    }
-
+    const extend = e.shiftKey || e.ctrlKey;
     const id = hitId(e.target);
     const handle = (e.target as Element).getAttribute?.('data-handle');
-    const resize = handle === 'resize';
+    const corner = CORNERS.find((k) => handle === `resize-${k.key}`);
     const edgeDir =
       handle === 'resize-n' || handle === 'resize-s' || handle === 'resize-e' || handle === 'resize-w'
         ? (handle.slice(7) as 'n' | 's' | 'e' | 'w')
@@ -916,25 +945,20 @@ export function Canvas({
     const isElbow = handle === 'elbow';
     const connectShapeId =
       handle === 'connect' ? ((e.target as Element).getAttribute('data-shape') ?? undefined) : undefined;
-    const targetId = resize || edgeDir || endpointEnd ? state.selectedIds[0] : id;
+    const targetId = corner || edgeDir || endpointEnd ? state.selectedIds[0] : id;
 
-    if (connectShapeId && state.tool !== 'select') {
-      // Drag started on a hover connection dot: draw a new arrow from this shape.
-      drag.current = newDrag('arrowdrag', e);
+    if (connectShapeId) {
+      // Dragging a connect dot draws an arrow from this shape; just clicking it grows a new
+      // one on that side (decided on mouseup).
+      drag.current = { ...newDrag('arrowdrag', e), dot: connectShapeId };
       dispatch({ type: 'START_ARROW_AT', p: toWorld(e), shapeId: connectShapeId });
       return;
     }
-    if (resize && selectedBox && targetId) {
-      const shapes = selectedShapeIds.map((sid) => findShape(doc, sid)).filter((s): s is Shape => !!s);
-      const anchor = resizeAnchor(shapes, selectedBox);
-      const handle = resizeHandlePoint(selectedBox, anchor);
+    if (corner && selectedBox && targetId) {
       drag.current = {
         ...newDrag('resize', e, targetId, selectedBox),
-        resizeSign: {
-          x: handle.x === selectedBox.x + selectedBox.w ? 1 : -1,
-          y: handle.y === selectedBox.y + selectedBox.h ? 1 : -1,
-        },
-        resizeAnchorPt: anchor,
+        resizeSign: { x: corner.x, y: corner.y },
+        resizeAnchorPt: cornerPoint(selectedBox, -corner.x, -corner.y),
       };
       dispatch({ type: 'DRAG_START', id: targetId });
       return;
@@ -971,40 +995,12 @@ export function Canvas({
       dispatch({ type: 'START_ARROW_AT', p: toWorld(e), shapeId: id });
       return;
     }
-    if ((state.tool === 'sketch' || state.tool === 'pen') && !id) {
-      // Freehand stroke on empty canvas; on mouseup, sketch auto-detects a shape
-      // or line, pen keeps the stroke as a freedraw shape. Dragging an existing
-      // shape always moves it instead.
-      drag.current = newDrag('sketch', e);
-      dispatch({ type: 'SKETCH_START', p: toWorld(e) });
-      return;
-    }
-    if (targetId) {
-      const s = findShape(doc, targetId);
-      if (s) {
-        drag.current = newDrag('move', e, targetId, { x: s.x, y: s.y, w: s.w, h: s.h });
-        dispatch({ type: 'DRAG_START', id: targetId });
-        return;
-      }
-      const c = findConnector(doc, targetId);
-      if (c) {
-        drag.current = newDrag('moveconn', e, targetId);
-        dispatch({ type: 'DRAG_START', id: targetId });
-        return;
-      }
-      return;
-    }
+    // An insert tool draws wherever the drag starts — inside another shape included. Picking the
+    // tool already said "make one", so it never turns into moving what's underneath.
     if (state.tool === 'text') {
-      drag.current = newDrag('text', e);
+      drag.current = newDrag('text', e, id);
       return;
     }
-    // Select tool on empty canvas: plain drag is a marquee, not just shift/ctrl+drag.
-    if (state.tool === 'select') {
-      drag.current = newDrag('marquee', e);
-      dispatch({ type: 'MARQUEE_START', p: toWorld(e) });
-      return;
-    }
-    // Empty canvas: rubber-band draw with the active tool.
     if (
       state.tool === 'rect' ||
       state.tool === 'ellipse' ||
@@ -1014,8 +1010,43 @@ export function Canvas({
     ) {
       drag.current = newDrag('draw', e);
       dispatch({ type: 'START_DRAW_AT', kind: state.tool, p: toWorld(e) });
+      return;
     }
+    if ((state.tool === 'sketch' || state.tool === 'pen') && !id && !extend) {
+      // Freehand stroke on empty canvas; on mouseup, sketch auto-detects a shape
+      // or line, pen keeps the stroke as a freedraw shape. Dragging an existing
+      // shape always moves it instead.
+      drag.current = newDrag('sketch', e);
+      dispatch({ type: 'SKETCH_START', p: toWorld(e) });
+      return;
+    }
+    if (targetId) {
+      const s = findShape(doc, targetId);
+      const pending = !extend ? undefined : s && e.ctrlKey ? 'copy' : 'move';
+      if (s) {
+        drag.current = { ...newDrag('move', e, targetId, { x: s.x, y: s.y, w: s.w, h: s.h }), extend, pending };
+        if (!pending) dispatch({ type: 'DRAG_START', id: targetId });
+        return;
+      }
+      const c = findConnector(doc, targetId);
+      if (c) {
+        drag.current = { ...newDrag('moveconn', e, targetId), extend, pending };
+        if (!pending) dispatch({ type: 'DRAG_START', id: targetId });
+      }
+      return;
+    }
+    // Empty canvas: sweep up a selection.
+    drag.current = { ...newDrag('marquee', e), extend };
+    dispatch({ type: 'MARQUEE_START', p: toWorld(e) });
   };
+
+  /** Whether dragging `c`'s line bends it, rather than carrying it (or its group) along. A
+   * connector with both ends loose is just a line on the canvas, so that one moves. */
+  const bends = (c: Connector): boolean =>
+    !isSelfLoop(c) &&
+    !!(c.from.shapeId || c.to.shapeId) &&
+    !(state.selectedIds.length > 1 && state.selectedIds.includes(c.id)) &&
+    (!c.groupId || c.groupId === state.enteredGroup);
 
   // Replays a mousedown that landed while still in 'insert' mode, once the text
   // editor's blur has actually committed and mode has moved on — see
@@ -1081,6 +1112,25 @@ export function Canvas({
     // undo stack.
     if (!d.moved && Math.hypot(dx * view.scale, dy * view.scale) < 4) return;
     d.moved = true;
+    if (d.pending) {
+      dispatch({ type: d.pending === 'copy' ? 'DRAG_DUPLICATE' : 'DRAG_START', id: d.id });
+      d.pending = undefined;
+    }
+    if (d.kind === 'moveconn') {
+      const c = findConnector(doc, d.id);
+      if (c && bends(c)) {
+        // The rest of the gesture is an ordinary bend drag, on the elbow an orthogonal
+        // connector already has or on a bend point added where the line was grabbed.
+        if (connectorElbowHandle(doc, c)) {
+          d.kind = 'elbow';
+          dispatch({ type: 'ELBOW_DRAG_START', id: c.id });
+        } else {
+          d.kind = 'waypoint';
+          d.index = waypointIndexAt(doc, c, d.startWorld);
+          dispatch({ type: 'BEND_START', id: c.id, p: d.startWorld });
+        }
+      }
+    }
     if (d.kind === 'endpoint') {
       dispatch({ type: 'ENDPOINT_DRAG_MOVE', id: d.id, end: d.end as 'from' | 'to', p: world });
       return;
@@ -1094,7 +1144,14 @@ export function Canvas({
       return;
     }
     if (d.kind === 'move') {
-      const rect = { x: d.orig.x + dx, y: d.orig.y + dy, w: d.orig.w, h: d.orig.h };
+      // Shift keeps the move on whichever axis it has gone further along.
+      const lock = !e.shiftKey ? null : Math.abs(dx) >= Math.abs(dy) ? 'y' : 'x';
+      const rect = {
+        x: d.orig.x + (lock === 'x' ? 0 : dx),
+        y: d.orig.y + (lock === 'y' ? 0 : dy),
+        w: d.orig.w,
+        h: d.orig.h,
+      };
       const excludeIds = new Set(state.selectedIds.length ? state.selectedIds : [d.id]);
       const others = doc.shapes.filter((s) => !excludeIds.has(s.id));
       if (e.altKey) {
@@ -1104,12 +1161,12 @@ export function Canvas({
         return;
       }
       const threshold = 6 / view.scale;
-      const alignX = bestAlign(
+      const alignX = lock === 'x' ? null : bestAlign(
         [rect.x, rect.x + rect.w / 2, rect.x + rect.w],
         others.flatMap((s) => [s.x, s.x + s.w / 2, s.x + s.w]),
         threshold,
       );
-      const alignY = bestAlign(
+      const alignY = lock === 'y' ? null : bestAlign(
         [rect.y, rect.y + rect.h / 2, rect.y + rect.h],
         others.flatMap((s) => [s.y, s.y + s.h / 2, s.y + s.h]),
         threshold,
@@ -1118,12 +1175,19 @@ export function Canvas({
       dispatch({
         type: 'DRAG_MOVE',
         id: d.id,
-        to: { x: alignX ? alignX.value : snap(rect.x), y: alignY ? alignY.value : snap(rect.y) },
+        to: {
+          x: lock === 'x' ? rect.x : alignX ? alignX.value : snap(rect.x),
+          y: lock === 'y' ? rect.y : alignY ? alignY.value : snap(rect.y),
+        },
       });
     } else if (d.kind === 'resize') {
       const sign = d.resizeSign ?? { x: 1, y: 1 };
       const anchor = d.resizeAnchorPt ?? { x: d.orig.x, y: d.orig.y };
-      dispatch({ type: 'DRAG_RESIZE', w: d.orig.w + sign.x * dx, h: d.orig.h + sign.y * dy, anchor });
+      // Only a corner can keep the ratio (an edge handle is by definition one-sided). Images
+      // keep it unasked: squashing a picture is never what the drag meant.
+      const images = state.selectedIds.every((sid) => findShape(doc, sid)?.kind === 'image');
+      const keepRatio = !!sign.x && !!sign.y && (!!e.shiftKey || images);
+      dispatch({ type: 'DRAG_RESIZE', w: d.orig.w + sign.x * dx, h: d.orig.h + sign.y * dy, anchor, keepRatio });
     } else if (d.kind === 'moveconn') {
       dispatch({ type: 'CONNECTOR_DRAG_MOVE', id: d.id, dx, dy });
     }
@@ -1138,8 +1202,10 @@ export function Canvas({
    *
    * `pick` marks a click made with a drawing tool, which on empty canvas inserts something. The
    * four plain shape tools already say which shape, so the click places it directly; the others
-   * (Auto, Pen, Frame) open the shape picker. It opens at once rather than waiting out DOUBLE_CLICK_MS — the picker keeps clear
-   * of the pointer, so a second press still reaches the canvas and turns into a text box. */
+   * open the shape picker. It opens at once rather than waiting out DOUBLE_CLICK_MS — the picker
+   * keeps clear of the pointer, so a second press still reaches the canvas and turns into a text
+   * box. A click that clears a selection does only that, whatever the tool
+   * (see `pressDismisses`): clicking away is how one deselects, all day long. */
   const clickAt = (e: DragUpInfo, id: string | undefined, shift = false, pick = false) => {
     dispatch({ type: 'CLICK', p: toWorld(e), id, shift });
     const prev = lastClick.current;
@@ -1151,15 +1217,16 @@ export function Canvas({
       now - prev.t <= DOUBLE_CLICK_MS &&
       Math.hypot(e.clientX - prev.x, e.clientY - prev.y) <= DOUBLE_CLICK_PX
     ) {
+      lastDouble.current = now;
       if (mode === 'normal') dispatch({ type: 'DBL_CLICK', p: toWorld(e), id });
       return;
     }
     lastClick.current = { t: now, x: e.clientX, y: e.clientY };
     const world = toWorld(e);
-    if (pick && pressRole.current !== 'busy' && !id && !connectorAt(doc, world)) {
+    if (pick && !pressDismisses.current && !id && !connectorAt(doc, world)) {
       const { tool } = state;
       if (tool === 'rect' || tool === 'ellipse' || tool === 'diamond' || tool === 'triangle') {
-        if (pressRole.current === 'free') dispatch({ type: 'INSERT_SHAPE_AT', kind: tool, p: world });
+        dispatch({ type: 'INSERT_SHAPE_AT', kind: tool, p: world });
         return;
       }
       dispatch({
@@ -1190,6 +1257,12 @@ export function Canvas({
         case 'arrowdrag':
           if (d.moved) {
             dispatch({ type: 'CLICK', p: toWorld(e), id: hitId(e.target) });
+            if (d.kind === 'arrowdrag') {
+              dispatch({ type: 'OFFER_LINK', screen: { x: e.clientX, y: e.clientY }, world: toWorld(e) });
+            }
+          } else if (d.dot) {
+            dispatch({ type: 'CANCEL' });
+            dispatch({ type: 'GROW_SHAPE', id: d.dot, p: toWorld(e) });
           } else {
             // Simple click: cancel the pending draw, treat as select/deselect.
             dispatch({ type: 'CANCEL' });
@@ -1197,7 +1270,8 @@ export function Canvas({
           }
           return;
         case 'text':
-          if (!d.moved) dispatch({ type: 'TEXT_AT', p: toWorld(e) });
+          if (d.moved) return;
+          dispatch(d.id ? { type: 'START_INSERT', id: d.id } : { type: 'TEXT_AT', p: toWorld(e) });
           return;
         case 'sketch':
           if (d.moved) {
@@ -1209,20 +1283,19 @@ export function Canvas({
           return;
         case 'marquee':
           if (d.moved) {
-            dispatch({ type: 'MARQUEE_END' });
-          } else if (d.marqueeShift) {
-            // Shift/Ctrl+click without drag: toggle the item in the selection.
-            dispatch({ type: 'MARQUEE_CANCEL' });
-            clickAt(e, hitId(e.target), true);
+            dispatch({ type: 'MARQUEE_END', add: d.extend });
           } else {
-            // Select tool plain click without drag: normal click (selects hit, clears otherwise).
             dispatch({ type: 'MARQUEE_CANCEL' });
-            clickAt(e, hitId(e.target));
+            clickAt(e, hitId(e.target), d.extend, state.tool === 'select');
           }
           return;
         case 'move':
         case 'resize':
         case 'moveconn':
+          if (d.pending) {
+            clickAt(e, d.id, true);
+            return;
+          }
           dispatch({ type: 'DRAG_END' });
           // `d.id`, not the release target: by now the first click has drawn the selection
           // outline and its handles over the shape, and the second press often lands on one
@@ -1230,8 +1303,10 @@ export function Canvas({
           // lose the shape and open a stray text box on top of it.
           if (!d.moved) clickAt(e, d.id);
           return;
-        case 'endpoint':
         case 'waypoint':
+          dispatch({ type: 'WAYPOINT_DRAG_END', id: d.id, index: d.index as number, tol: BEND_FLAT_PX * inv });
+          return;
+        case 'endpoint':
         case 'elbow':
           dispatch({ type: 'DRAG_END' });
           return;
@@ -1249,7 +1324,10 @@ export function Canvas({
   };
 
   const onDoubleClick = (e: React.MouseEvent) => {
-    if (mode !== 'normal') return;
+    // Only for a pair our own detection missed (see DOUBLE_CLICK_MS), and never while a
+    // Shift/Ctrl-click pair is just toggling the selection.
+    if (mode !== 'normal' || e.shiftKey || e.ctrlKey) return;
+    if (performance.now() - lastDouble.current < DOUBLE_CLICK_MS) return;
     dispatch({ type: 'DBL_CLICK', p: toWorld(e), id: hitId(e.target) });
   };
 
@@ -1389,7 +1467,7 @@ export function Canvas({
     const labelPos = connectorLabelPos(doc, c);
     const elbowHandle = connectorElbowHandle(doc, c);
     const selected = state.selectedIds.includes(c.id);
-    const hot = hotConn?.id === c.id;
+    const hot = hotConn?.id === c.id || sweeping.has(c.id);
     // The connector's own color always stays visible; selection/hot is a
     // translucent halo drawn underneath instead of overriding the color
     // (otherwise the color you just picked is hidden while still selected).
@@ -1512,15 +1590,13 @@ export function Canvas({
   return (
     <>
     {/* Both lines have to describe what actually happens: a double-click on empty canvas
-        creates a *text box* (DBL_CLICK → startTextInsert), not a rect, and the r/e/t keys only
-        exist while vim mode is on — so they're only offered when they'll work. */}
+        creates a *text box* (DBL_CLICK → startTextInsert), not a rect, and the vim keys are only
+        offered while vim mode is on. */}
     {isEmpty && mode === 'normal' && (
       <div className="canvas-hint">
-        ドラッグで手描き → 図形を自動認識(✏ Auto)
+        クリックで図形、ダブルクリックでテキスト
         <br />
-        {vim
-          ? 'ダブルクリックでテキスト、r 四角 / e 楕円 / t テキスト'
-          : 'ダブルクリックでテキスト、ツールバーの ▭ ◯ でドラッグして図形'}
+        {vim ? 'r 四角 / e 楕円 / a 矢印 / t テキスト' : '図形の縁の緑の点から、次の図形や矢印へ'}
       </div>
     )}
     <svg
@@ -1583,7 +1659,7 @@ export function Canvas({
             key={s.id}
             s={s}
             selected={state.selectedIds.includes(s.id)}
-            hot={hotShape?.id === s.id}
+            hot={hotShape?.id === s.id || sweeping.has(s.id)}
             tool={state.tool}
             inv={inv}
           />
@@ -1591,7 +1667,6 @@ export function Canvas({
         {hoverShape &&
           (mode === 'normal' || mode === 'insert') &&
           !drag.current &&
-          state.tool !== 'select' &&
           connectDots(hoverShape, inv)}
         {/* Drawn over the shapes so it reads as an answer to the gesture in flight: releasing
             here attaches to this shape (and if it's the arrow's own source, closes a self-loop).
@@ -1610,25 +1685,37 @@ export function Canvas({
           </g>
         )}
         {mode === 'hint' && state.hint && hintBadges(state.hint, view.scale)}
-        {selectedBox && mode === 'normal' && (() => {
-          const shapes = selectedShapeIds.map((sid) => findShape(doc, sid)).filter((s): s is Shape => !!s);
-          const anchor = resizeAnchor(shapes, selectedBox);
-          const handle = resizeHandlePoint(selectedBox, anchor);
-          const onRight = handle.x === selectedBox.x + selectedBox.w;
-          const onBottom = handle.y === selectedBox.y + selectedBox.h;
-          const cursor = onRight === onBottom ? 'nwse-resize' : 'nesw-resize';
-          return (
-            <rect
-              data-handle="resize"
-              x={handle.x - 5 * inv}
-              y={handle.y - 5 * inv}
-              width={10 * inv}
-              height={10 * inv}
-              fill="var(--accent)"
-              style={{ cursor }}
-            />
-          );
-        })()}
+        {enteredBox && (
+          <rect
+            x={enteredBox.x - 10 * inv}
+            y={enteredBox.y - 10 * inv}
+            width={enteredBox.w + 20 * inv}
+            height={enteredBox.h + 20 * inv}
+            rx={6 * inv}
+            fill="none"
+            stroke="var(--accent-dim)"
+            strokeDasharray={dash(5, 4, inv)}
+            strokeWidth={1.5 * inv}
+            style={{ pointerEvents: 'none' }}
+          />
+        )}
+        {/* On a selection too small to tell four corners apart, only the usual one stays. */}
+        {selectedBox && mode === 'normal' && !state.marquee &&
+          CORNERS.filter((k) => k.key === 'se' || Math.min(selectedBox.w, selectedBox.h) * view.scale > 16).map((k) => {
+            const p = cornerPoint(selectedBox, k.x, k.y);
+            return (
+              <rect
+                key={k.key}
+                data-handle={`resize-${k.key}`}
+                x={p.x - 5 * inv}
+                y={p.y - 5 * inv}
+                width={10 * inv}
+                height={10 * inv}
+                fill="var(--accent)"
+                style={{ cursor: k.x === k.y ? 'nwse-resize' : 'nesw-resize' }}
+              />
+            );
+          })}
         {/* The edge handles are hidden on a selection too small to fit them without swamping
             it — a screen-space threshold, since that's the size the handles now keep. */}
         {selectedBox && mode === 'normal' && selectedBox.w * view.scale > 16 && selectedBox.h * view.scale > 16 &&

@@ -10,6 +10,7 @@ import {
   connectorAt,
   connectorLabelPos,
   deleteItem,
+  dropFlatWaypoint,
   distributeShapes,
   docBounds,
   findConnector,
@@ -165,11 +166,18 @@ export interface EditorState {
   redo: Doc[];
   /** Snapshot taken when a transient op (move/resize/drag/insert) starts. */
   base: Doc | null;
+  /** Set only while a Ctrl+drag copy is in flight: the doc from before the copy was made.
+   * `base` already contains the copy (every drag move is rebuilt from it), so undo and cancel
+   * have to go back to this one instead. */
+  undoBase: Doc | null;
   cursor: Pt;
   /** Selection lives above vim modes: normal-mode keys act on it when non-empty. */
   selectedIds: string[];
   /** The specific item last clicked/dragged, even when it's a member of a group and `selectedIds` was expanded to the whole group. Lets per-item UI (properties sidebar) target one group member instead of bailing out on multi-selection. */
   activeId: string | null;
+  /** The group the user has stepped into (double-click). Its members select, drag and edit one
+   * at a time; every other group still behaves as one item. Esc steps back out. */
+  enteredGroup: string | null;
   /** Stack of previous selections, most recent last. Lets Delete/Backspace fall back to whatever was selected before, so repeated presses delete a chain of items. */
   selectionHistory: string[][];
   mode: Mode;
@@ -223,6 +231,8 @@ export interface EditorState {
   /** The last dot-repeatable edit; `.` replays it. Null until one is committed. */
   lastEdit: LastEdit | null;
   tool: MouseTool;
+  /** Insert tools fall back to Select after one use unless locked (toolbar double-click). */
+  toolLocked: boolean;
   /** Freehand stroke being drawn (sketch tool). */
   sketch: Pt[] | null;
   count: string;
@@ -242,7 +252,7 @@ export interface EditorState {
   /** Right-click context menu: screen position to render at, world point for context, target under cursor.
    * `picker` is the compact variant a plain click on empty canvas opens: just the shapes that
    * can be inserted there. One field for both, so everything that dismisses one dismisses the other. */
-  contextMenu: { screen: Pt; world: Pt; id?: string; picker?: boolean } | null;
+  contextMenu: { screen: Pt; world: Pt; id?: string; picker?: boolean; link?: string } | null;
 }
 
 export type Action =
@@ -252,14 +262,24 @@ export type Action =
   | { type: 'MOUSE_CURSOR'; p: Pt }
   | { type: 'SET_FREE'; free: boolean }
   | { type: 'DRAG_START'; id: string }
+  /** Ctrl+drag: leaves the originals where they are and carries on dragging a copy. */
+  | { type: 'DRAG_DUPLICATE'; id: string }
+  /** Clicking a connect dot: the same shape again on that side, already connected. */
+  | { type: 'GROW_SHAPE'; id: string; p: Pt }
+  /** After an arrow was dropped on empty canvas: offer a shape to put at its end. */
+  | { type: 'OFFER_LINK'; screen: Pt; world: Pt }
   | { type: 'DRAG_MOVE'; id: string; to: Pt }
   | { type: 'CONNECTOR_DRAG_MOVE'; id: string; dx: number; dy: number }
-  | { type: 'DRAG_RESIZE'; w: number; h: number; anchor: Pt }
+  | { type: 'DRAG_RESIZE'; w: number; h: number; anchor: Pt; keepRatio?: boolean }
   | { type: 'DRAG_END' }
   | { type: 'ENDPOINT_DRAG_START'; id: string; end: 'from' | 'to' }
   | { type: 'ENDPOINT_DRAG_MOVE'; id: string; end: 'from' | 'to'; p: Pt }
   | { type: 'WAYPOINT_DRAG_START'; id: string; index: number }
   | { type: 'WAYPOINT_DRAG_MOVE'; id: string; index: number; p: Pt }
+  /** Ends a bend drag; a bend left within `tol` of the straight run is removed. */
+  | { type: 'WAYPOINT_DRAG_END'; id: string; index: number; tol: number }
+  /** Grabbing an attached connector's line: adds a bend at `p` to be dragged from there. */
+  | { type: 'BEND_START'; id: string; p: Pt }
   | { type: 'ELBOW_DRAG_START'; id: string }
   | { type: 'ELBOW_DRAG_MOVE'; id: string; p: Pt }
   | { type: 'ADD_WAYPOINT'; id: string; p: Pt }
@@ -287,17 +307,20 @@ export type Action =
   | { type: 'SEARCH_SET'; text: string }
   | { type: 'SEARCH_CONFIRM' }
   | { type: 'SEARCH_CLOSE' }
-  | { type: 'SET_TOOL'; tool: MouseTool }
+  /** `lock` keeps an insert tool active after use instead of falling back to Select. */
+  | { type: 'SET_TOOL'; tool: MouseTool; lock?: boolean }
   | { type: 'START_DRAW_AT'; kind: DrawKind; p: Pt }
   | { type: 'START_ARROW_AT'; p: Pt; shapeId?: string }
-  | { type: 'TEXT_AT'; p: Pt }
-  | { type: 'INSERT_SHAPE_AT'; kind: DrawKind; p: Pt }
+  /** `link`: a connector whose loose far end should attach to what's inserted. */
+  | { type: 'TEXT_AT'; p: Pt; link?: string }
+  | { type: 'INSERT_SHAPE_AT'; kind: DrawKind; p: Pt; link?: string }
   | { type: 'ADD_IMAGE'; src: string; w: number; h: number; at?: Pt; iconAttribution?: IconAttribution }
   /** Swaps in re-encoded bitmaps for the image shapes named in `srcById` (`:optimize` — the
    * re-encoding itself is async and happens in App.tsx, so this stays pure). */
   | { type: 'OPTIMIZE_IMAGES'; srcById: Record<string, string>; msg: string }
-  | { type: 'ADD_TEXT'; text: string }
-  | { type: 'PASTE_CLIP'; clip: Clipboard }
+  | { type: 'ADD_TEXT'; text: string; at?: Pt }
+  /** `view` is the visible part of the canvas, so a paste never lands out of sight. */
+  | { type: 'PASTE_CLIP'; clip: Clipboard; view?: { x: number; y: number; w: number; h: number } }
   | { type: 'INSERT_TEMPLATE'; templateId: string; at?: Pt }
   | { type: 'INSERT_FRAMEWORK'; frameworkId: string; at?: Pt }
   | { type: 'CANCEL' }
@@ -307,7 +330,7 @@ export type Action =
   | { type: 'SKETCH_CANCEL' }
   | { type: 'MARQUEE_START'; p: Pt }
   | { type: 'MARQUEE_MOVE'; p: Pt }
-  | { type: 'MARQUEE_END' }
+  | { type: 'MARQUEE_END'; add?: boolean }
   | { type: 'MARQUEE_CANCEL' }
   | { type: 'PAN'; dx: number; dy: number }
   | { type: 'ZOOM'; factor: number; center: Pt }
@@ -345,6 +368,7 @@ export type Action =
   | { type: 'DUPLICATE' }
   | { type: 'DELETE_IDS'; ids: string[] }
   | { type: 'COPY' }
+  | { type: 'CUT' }
   | { type: 'PASTE_AT'; p: Pt }
   | { type: 'SELECT_ALL' }
   | { type: 'GROUP' }
@@ -377,9 +401,11 @@ export function initialState(doc: Doc | null, vim: boolean, fileName: string | n
     undo: [],
     redo: [],
     base: null,
+    undoBase: null,
     cursor: { x: GRID * 10, y: GRID * 10 },
     selectedIds: [],
     activeId: null,
+    enteredGroup: null,
     selectionHistory: [],
     mode: 'normal',
     draw: null,
@@ -397,7 +423,8 @@ export function initialState(doc: Doc | null, vim: boolean, fileName: string | n
     pending: null,
     clipboard: null,
     lastEdit: null,
-    tool: 'sketch',
+    tool: 'select',
+    toolLocked: false,
     sketch: null,
     count: '',
     cmd: '',
@@ -432,9 +459,12 @@ function commitBase(state: EditorState, extra?: Partial<EditorState>): EditorSta
   const changed = state.base !== null && state.base !== state.doc;
   return {
     ...state,
-    undo: changed ? [...state.undo, state.base as Doc].slice(-UNDO_LIMIT) : state.undo,
+    // A copy dropped back exactly on its original is no copy at all.
+    doc: !changed && state.undoBase ? state.undoBase : state.doc,
+    undo: changed ? [...state.undo, state.undoBase ?? (state.base as Doc)].slice(-UNDO_LIMIT) : state.undo,
     redo: changed ? [] : state.redo,
     base: null,
+    undoBase: null,
     // An endpoint drag is one of these sessions, and its target ring must go out with it.
     connectTarget: null,
     ...extra,
@@ -534,8 +564,9 @@ function pruneHint(hint: EditorState['hint'], removed: Set<string>): EditorState
 function cancelTransient(state: EditorState, extra?: Partial<EditorState>): EditorState {
   return {
     ...state,
-    doc: state.base ?? state.doc,
+    doc: state.undoBase ?? state.base ?? state.doc,
     base: null,
+    undoBase: null,
     mode: 'normal',
     draw: null,
     arrowFrom: null,
@@ -686,6 +717,27 @@ function normRect(a: Pt, b: Pt): { x: number; y: number; w: number; h: number } 
   };
 }
 
+/** What selecting `id` selects: the item, or its whole group unless that group is entered. */
+function unitOf(state: EditorState, id: string): string[] {
+  const gid = groupIdOf(state.doc, id);
+  return gid && gid !== state.enteredGroup ? groupMembers(state.doc, gid) : [id];
+}
+
+/** One step back out of an entered group: the whole group selected. Null if not in one. */
+function leaveGroup(state: EditorState): EditorState | null {
+  if (!state.enteredGroup) return null;
+  const ids = groupMembers(state.doc, state.enteredGroup);
+  return ids.length ? { ...state, enteredGroup: null, selectedIds: ids, count: '', msg: '' } : null;
+}
+
+/** Insert tools are for one use: once something has been made the pointer goes back to being a
+ * pointer, so the next drag moves what was just drawn instead of drawing over it. Auto and Pen
+ * stay on, since drawing by hand is a string of strokes. */
+function releasedTool(state: EditorState): Pick<EditorState, 'tool'> {
+  const sticky = state.toolLocked || state.tool === 'sketch' || state.tool === 'pen';
+  return { tool: sticky ? state.tool : 'select' };
+}
+
 function startDraw(state: EditorState, kind: DrawKind): EditorState {
   const anchor = snapPt(state.cursor);
   return {
@@ -709,29 +761,14 @@ function confirmDraw(state: EditorState): EditorState {
     label: '',
     ...(state.draw.kind === 'triangle' ? { direction: 'up' as const } : {}),
   };
-  // Mouse/plain-mode users have no 'i' muscle memory: drop straight into text
-  // edit. Vim users get the deliberate two-step create-then-insert flow.
-  if (!state.vim) {
-    return {
-      ...state,
-      base: state.doc,
-      doc: addShape(state.doc, shape),
-      mode: 'insert',
-      draw: null,
-      editingId: shape.id,
-      editingIsNew: true,
-      editingBox: { w: shape.w, h: shape.h },
-      selectedIds: [shape.id],
-      count: '',
-      msg: '',
-    };
-  }
+  if (!state.vim) return editNew(state, addShape(state.doc, shape), shape);
   return commit(state, addShape(state.doc, shape), {
     mode: 'normal',
     draw: null,
     selectedIds: [shape.id],
     count: '',
     msg: 'placed (i: add text)',
+    ...releasedTool(state),
     lastEdit: {
       kind: 'draw',
       shapeKind: state.draw.kind,
@@ -742,15 +779,57 @@ function confirmDraw(state: EditorState): EditorState {
   });
 }
 
-/**
- * Places a shape straight onto the canvas at `p` — the context menu's "insert here" on empty
- * canvas. There's no drag to size it, so it lands DEFAULT_W×DEFAULT_H centered on the clicked
- * point (both halves are whole grid steps, so the corners stay snapped). What happens next
- * mirrors confirmDraw: plain mode drops into text entry, vim mode stays in normal and records
- * the insert as a repeatable edit.
- */
-function insertShapeAt(state: EditorState, kind: DrawKind, p: Pt): EditorState {
+/** Shows a just-created shape with its text editor open. Mouse/plain-mode users have no 'i'
+ * muscle memory, so making a shape and labelling it is one motion (and one undo step); vim
+ * users get the deliberate two-step create-then-insert flow instead. */
+function editNew(state: EditorState, doc: Doc, shape: Shape): EditorState {
+  return {
+    ...state,
+    ...releasedTool(state),
+    base: state.doc,
+    doc,
+    mode: 'insert',
+    draw: null,
+    editingId: shape.id,
+    editingIsNew: true,
+    editingBox: { w: shape.w, h: shape.h },
+    selectedIds: [shape.id],
+    activeId: shape.id,
+    enteredGroup: null,
+    count: '',
+    msg: '',
+  };
+}
+
+const centerOf = (s: { x: number; y: number; w: number; h: number }): Pt => ({ x: s.x + s.w / 2, y: s.y + s.h / 2 });
+
+/** Attaches `link`'s far end to `shape`, for a shape inserted where an arrow was dropped. */
+function attachLink(doc: Doc, link: string | undefined, shape: Shape): Doc {
+  return link ? setConnectorEndpoint(doc, link, 'to', { shapeId: shape.id, ...centerOf(shape) }) : doc;
+}
+
+/** Centre for a `w`×`h` shape inserted at `p`. At the end of a dropped arrow it sits *beyond*
+ * the tip, in the direction the arrow was going, so the arrow keeps the length it was drawn. */
+function insertCenter(state: EditorState, p: Pt, w: number, h: number, link?: string): Pt {
+  const from = link ? findConnector(state.doc, link)?.from : undefined;
   const c = snapPt(p);
+  if (!from) return c;
+  const dx = p.x - from.x;
+  const dy = p.y - from.y;
+  return Math.abs(dx) >= Math.abs(dy)
+    ? { x: c.x + (Math.sign(dx) * w) / 2, y: c.y }
+    : { x: c.x, y: c.y + (Math.sign(dy) * h) / 2 };
+}
+
+/**
+ * Places a shape straight onto the canvas at `p` — the shape picker's and the context menu's
+ * "insert here". There's no drag to size it, so it lands DEFAULT_W×DEFAULT_H centered on the
+ * clicked point (both halves are whole grid steps, so the corners stay snapped). What happens
+ * next mirrors confirmDraw: plain mode drops into text entry, vim mode stays in normal and
+ * records the insert as a repeatable edit.
+ */
+function insertShapeAt(state: EditorState, kind: DrawKind, p: Pt, link?: string): EditorState {
+  const c = insertCenter(state, p, DEFAULT_W, DEFAULT_H, link);
   const direction = kind === 'triangle' ? { direction: 'up' as const } : {};
   const shape: Shape = {
     id: newId(),
@@ -762,29 +841,80 @@ function insertShapeAt(state: EditorState, kind: DrawKind, p: Pt): EditorState {
     label: '',
     ...direction,
   };
-  if (!state.vim) {
-    return {
-      ...state,
-      base: state.doc,
-      doc: addShape(state.doc, shape),
-      mode: 'insert',
-      draw: null,
-      editingId: shape.id,
-      editingIsNew: true,
-      editingBox: { w: shape.w, h: shape.h },
-      selectedIds: [shape.id],
-      count: '',
-      msg: '',
-    };
-  }
-  return commit(state, addShape(state.doc, shape), {
+  const doc = attachLink(addShape(state.doc, shape), link, shape);
+  if (!state.vim) return editNew(state, doc, shape);
+  return commit(state, doc, {
     mode: 'normal',
     draw: null,
     selectedIds: [shape.id],
     count: '',
     msg: 'placed (i: add text)',
+    ...releasedTool(state),
     lastEdit: { kind: 'draw', shapeKind: kind, w: DEFAULT_W, h: DEFAULT_H, ...direction },
   });
+}
+
+/** Gap a grown shape leaves for the arrow between it and its source. */
+const GROW_GAP = GRID * 5;
+
+/**
+ * Adds a shape like `id` on the side of it nearest `p`, connected by an arrow — what clicking a
+ * connect dot does, so a flow is built by clicking onward rather than by drawing, sizing and
+ * wiring up each box. It copies the look and size but not the text. If the spot is taken (a
+ * second branch off the same side), the new shape slides along that side to the first free one.
+ */
+function growShape(state: EditorState, id: string, p: Pt): EditorState {
+  const src = findShape(state.doc, id);
+  if (!src) return state;
+  const norm = SIDE_NORM[nearestSide(src, p)];
+  const sign = { x: Math.sign(norm.x - 0.5), y: Math.sign(norm.y - 0.5) };
+  // An image or a pen stroke has no blank version of itself to repeat.
+  const plain = src.kind === 'image' || src.kind === 'freedraw' || src.kind === 'text';
+  const w = plain ? DEFAULT_W : src.w;
+  const h = plain ? DEFAULT_H : src.h;
+  const c = centerOf(src);
+  const at = {
+    x: c.x + sign.x * (src.w / 2 + GROW_GAP + w / 2) - w / 2,
+    y: c.y + sign.y * (src.h / 2 + GROW_GAP + h / 2) - h / 2,
+  };
+  const taken = (x: number, y: number) =>
+    state.doc.shapes.some(
+      (s) => s.kind !== 'frame' && s.x < x + w && s.x + s.w > x && s.y < y + h && s.y + s.h > y,
+    );
+  // 0, +1, -1, +2, -2 … steps along the side.
+  for (let i = 1; i < 40 && taken(at.x, at.y); i++) {
+    const step = i % 2 ? i : -i;
+    if (sign.x) at.y += step * (h + GRID * 2);
+    else at.x += step * (w + GRID * 2);
+  }
+  const shape: Shape = {
+    id: newId(),
+    kind: plain ? 'rect' : src.kind,
+    ...at,
+    w,
+    h,
+    label: '',
+    ...(src.color ? { color: src.color } : {}),
+    ...(src.fontSize ? { fontSize: src.fontSize } : {}),
+    ...(plain
+      ? {}
+      : {
+          ...(src.direction ? { direction: src.direction } : {}),
+          ...(src.filled ? { filled: src.filled } : {}),
+          ...(src.dashed ? { dashed: src.dashed } : {}),
+          ...(src.strokeWidth ? { strokeWidth: src.strokeWidth } : {}),
+          ...(src.textAlign ? { textAlign: src.textAlign } : {}),
+        }),
+  };
+  const link: Connector = {
+    id: newId(),
+    from: { shapeId: src.id, ...c },
+    to: { shapeId: shape.id, ...centerOf(shape) },
+    label: '',
+  };
+  const doc = addConnector(addShape(state.doc, shape), link);
+  if (!state.vim) return editNew(state, doc, shape);
+  return commit(state, doc, { selectedIds: [shape.id], count: '', msg: 'placed (i: add text)' });
 }
 
 /** The shape a new arrow would attach to if confirmed with the cursor where it is now — the
@@ -847,6 +977,7 @@ function confirmArrow(state: EditorState): EditorState {
     selectedIds: [c.id],
     count: '',
     msg: 'connected',
+    ...releasedTool(state),
   });
 }
 
@@ -933,12 +1064,12 @@ function handleHintKey(state: EditorState, key: string): EditorState {
  * the floor its auto-fit then grows from but never shrinks below (see fitToLabel). */
 const TEXT_START_BOX = { w: GRID * 8, h: GRID * 2 };
 
-function startTextInsert(state: EditorState, p: Pt): EditorState {
+function startTextInsert(state: EditorState, p: Pt, link?: string): EditorState {
   // `p` is where the user aimed (double-click, cursor, context menu), so it becomes the box's
   // *center*, not its corner — same as insertShapeAt. Both TEXT_START_BOX dimensions are *even*
   // multiples of GRID, so half of each is still a whole one and the corner lands back on the
   // grid; an odd multiple would leave it half a step off.
-  const c = snapPt(p);
+  const c = insertCenter(state, p, TEXT_START_BOX.w, TEXT_START_BOX.h, link);
   const shape: Shape = {
     id: newId(),
     kind: 'text',
@@ -947,17 +1078,7 @@ function startTextInsert(state: EditorState, p: Pt): EditorState {
     ...TEXT_START_BOX,
     label: '',
   };
-  return {
-    ...state,
-    base: state.doc,
-    doc: addShape(state.doc, shape),
-    mode: 'insert',
-    editingId: shape.id,
-    editingIsNew: true,
-    editingBox: { w: shape.w, h: shape.h },
-    selectedIds: [shape.id],
-    count: '',
-  };
+  return editNew(state, attachLink(addShape(state.doc, shape), link, shape), shape);
 }
 
 function startEdit(state: EditorState, id: string): EditorState {
@@ -970,6 +1091,10 @@ function startEdit(state: EditorState, id: string): EditorState {
     editingIsNew: false,
     editingBox: s ? { w: s.w, h: s.h } : null,
     selectedIds: [id],
+    activeId: id,
+    // Editing one member of a group is working inside it, so it stays the one selected after.
+    enteredGroup: groupIdOf(state.doc, id) ?? null,
+    ...releasedTool(state),
     count: '',
   };
 }
@@ -981,13 +1106,15 @@ function selectedShapes(state: EditorState): Shape[] {
     .filter((s): s is Shape => !!s);
 }
 
-/** Clipboard from the selection (or the hot shape): shapes plus connectors that stay valid. */
+/** Clipboard from the selection (or the hot shape): shapes plus connectors that stay valid. A
+ * frame brings what's in it, the same as when it's moved. */
 function yankSelection(state: EditorState): Clipboard | null {
-  const shapes = selectedShapes(state);
-  if (!shapes.length) {
+  if (!state.selectedIds.length) {
     const { shape } = hotItem(state);
     return shape ? { shapes: [{ ...shape }], connectors: [] } : null;
   }
+  const ids = new Set(frameContainedIds(state.doc, state.selectedIds));
+  const shapes = state.doc.shapes.filter((s) => ids.has(s.id));
   const shapeIds = new Set(shapes.map((s) => s.id));
   const selected = new Set(state.selectedIds);
   const connectors = state.doc.connectors.filter((c) => {
@@ -995,10 +1122,51 @@ function yankSelection(state: EditorState): Clipboard | null {
     if (bound.some((e) => !shapeIds.has(e.shapeId as string))) return false;
     return selected.has(c.id) || bound.length === 2;
   });
+  if (!shapes.length && !connectors.length) return null;
   return {
     shapes: shapes.map((s) => ({ ...s })),
     connectors: connectors.map((c) => ({ ...c, from: { ...c.from }, to: { ...c.to } })),
   };
+}
+
+/** Fresh copies of clipboard items, shifted by (dx, dy): new ids, connectors re-pointed at the
+ * copies, and — so a copy never ends up in one group with its original — new group ids. A
+ * member copied out of its group on its own is left ungrouped unless `keepLone`. */
+function cloneItems(clip: Clipboard, dx: number, dy: number, keepLone = false): Clipboard & { idMap: Map<string, string> } {
+  const idMap = new Map<string, string>(clip.shapes.map((s) => [s.id, newId()]));
+  const sizes = new Map<string, number>();
+  for (const { groupId } of [...clip.shapes, ...clip.connectors]) {
+    if (groupId) sizes.set(groupId, (sizes.get(groupId) ?? 0) + 1);
+  }
+  const groups = new Map<string, string>();
+  for (const [gid, n] of sizes) if (n > 1 || keepLone) groups.set(gid, newId());
+  // Only a member of a real group carries the key at all; a lone copy taken out of one doesn't.
+  const regroup = (gid?: string) => (gid ? { groupId: groups.get(gid) } : {});
+  const shapes = clip.shapes.map((s) => ({
+    ...s,
+    id: idMap.get(s.id) as string,
+    x: s.x + dx,
+    y: s.y + dy,
+    ...regroup(s.groupId),
+  }));
+  const connectors = clip.connectors.map((c) => {
+    // A self-loop's x/y are positions *on* the shape (0..1), not on the canvas: no shifting.
+    const loop = isSelfLoop(c);
+    const remap = (e: Endpoint): Endpoint => ({
+      ...e,
+      ...(e.shapeId ? { shapeId: idMap.get(e.shapeId) } : {}),
+      ...(loop ? {} : { x: e.x + dx, y: e.y + dy }),
+    });
+    return {
+      ...c,
+      id: newId(),
+      from: remap(c.from),
+      to: remap(c.to),
+      ...(c.waypoints ? { waypoints: c.waypoints.map((p) => ({ x: p.x + dx, y: p.y + dy })) } : {}),
+      ...regroup(c.groupId),
+    };
+  });
+  return { shapes, connectors, idMap };
 }
 
 function pasteClipboard(state: EditorState, clip: Clipboard, atPoint?: Pt): EditorState {
@@ -1020,22 +1188,7 @@ function pasteClipboard(state: EditorState, clip: Clipboard, atPoint?: Pt): Edit
   const at = snapPt(atPoint ?? state.cursor);
   const dx = at.x - Math.min(...xs);
   const dy = at.y - Math.min(...ys);
-  const idMap = new Map<string, string>();
-  const shapes = clip.shapes.map((s) => {
-    const id = newId();
-    idMap.set(s.id, id);
-    return { ...s, id, x: s.x + dx, y: s.y + dy };
-  });
-  const remap = (e: Endpoint): Endpoint =>
-    e.shapeId
-      ? { shapeId: idMap.get(e.shapeId), x: e.x + dx, y: e.y + dy }
-      : { x: e.x + dx, y: e.y + dy };
-  const connectors = clip.connectors.map((c) => ({
-    ...c,
-    id: newId(),
-    from: remap(c.from),
-    to: remap(c.to),
-  }));
+  const { shapes, connectors } = cloneItems(clip, dx, dy);
   const doc: Doc = {
     shapes: [...state.doc.shapes, ...shapes],
     connectors: [...state.doc.connectors, ...connectors],
@@ -1084,33 +1237,7 @@ function insertTemplate(
   const anchor = snapPt(at ?? state.cursor);
   const dx = anchor.x - (minX + maxX) / 2;
   const dy = anchor.y - (minY + maxY) / 2;
-  const idMap = new Map<string, string>();
-  const groupIdMap = new Map<string, string>();
-  const remapGroup = (gid?: string): string | undefined => {
-    if (!gid) return undefined;
-    let mapped = groupIdMap.get(gid);
-    if (!mapped) {
-      mapped = newId();
-      groupIdMap.set(gid, mapped);
-    }
-    return mapped;
-  };
-  const shapes = tpl.shapes.map((sh) => {
-    const id = newId();
-    idMap.set(sh.id, id);
-    return { ...sh, id, x: sh.x + dx, y: sh.y + dy, groupId: remapGroup(sh.groupId) };
-  });
-  const remap = (e: Endpoint): Endpoint =>
-    e.shapeId
-      ? { shapeId: idMap.get(e.shapeId), x: e.x + dx, y: e.y + dy }
-      : { x: e.x + dx, y: e.y + dy };
-  const connectors = tpl.connectors.map((c) => ({
-    ...c,
-    id: newId(),
-    from: remap(c.from),
-    to: remap(c.to),
-    groupId: remapGroup(c.groupId),
-  }));
+  const { shapes, connectors } = cloneItems(tpl, dx, dy, true);
   const doc: Doc = {
     shapes: [...state.doc.shapes, ...shapes],
     connectors: [...state.doc.connectors, ...connectors],
@@ -1123,22 +1250,12 @@ function insertTemplate(
 
 /** Copy+offset clipboard items in place (Ctrl+D duplicate, or Ctrl+V without a vim cursor). */
 function pasteWithOffset(state: EditorState, clip: Clipboard, offset: number): EditorState {
-  const idMap = new Map<string, string>();
-  const shapes = clip.shapes.map((s) => {
-    const id = newId();
-    idMap.set(s.id, id);
-    return { ...s, id, x: s.x + offset, y: s.y + offset };
-  });
-  const remap = (e: Endpoint): Endpoint =>
-    e.shapeId
-      ? { shapeId: idMap.get(e.shapeId), x: e.x + offset, y: e.y + offset }
-      : { x: e.x + offset, y: e.y + offset };
-  const connectors = clip.connectors.map((c) => ({
-    ...c,
-    id: newId(),
-    from: remap(c.from),
-    to: remap(c.to),
-  }));
+  // Pasting again steps on past the copy already there instead of hiding exactly over it.
+  let by = offset;
+  while (clip.shapes.some((s) => state.doc.shapes.some((t) => t.kind === s.kind && t.x === s.x + by && t.y === s.y + by))) {
+    by += offset;
+  }
+  const { shapes, connectors } = cloneItems(clip, by, by);
   const doc: Doc = {
     shapes: [...state.doc.shapes, ...shapes],
     connectors: [...state.doc.connectors, ...connectors],
@@ -1367,7 +1484,7 @@ function handleNormalKey(state: EditorState, key: string, ctrl: boolean, shift: 
       if (state.base !== null || state.marquee !== null || state.sketch !== null) {
         return cancelTransient(state, { selectedIds: [], msg: '', showHelp: false });
       }
-      return { ...state, selectedIds: [], count: '', msg: '', showHelp: false };
+      return leaveGroup(state) ?? { ...state, selectedIds: [], count: '', msg: '', showHelp: false };
     case 'r':
       return startDraw(state, 'rect');
     case 'e':
@@ -1563,7 +1680,7 @@ function handlePlainKey(state: EditorState, key: string, ctrl: boolean, shift: b
     if (state.base !== null || state.marquee !== null || state.sketch !== null) {
       return cancelTransient(state, { selectedIds: [], msg: 'cancelled', showHelp: false });
     }
-    return { ...state, selectedIds: [], msg: '', showHelp: false };
+    return leaveGroup(state) ?? { ...state, selectedIds: [], msg: '', showHelp: false };
   }
   if (key === 'Delete' || key === 'Backspace') {
     if (!state.selectedIds.length) return state;
@@ -1575,12 +1692,13 @@ function handlePlainKey(state: EditorState, key: string, ctrl: boolean, shift: b
       msg: 'deleted',
     });
   }
-  if (key === 'F2' && state.selectedIds.length === 1) return startEdit(state, state.selectedIds[0]);
-  // Tool shortcuts (see TOOL_KEYS). Checked before the arrow-key nudge below, which owns
-  // hjkl/arrows — no overlap, but the ordering keeps that explicit.
+  if (key === '?') return { ...state, showHelp: !state.showHelp };
+  if ((key === 'F2' || key === 'Enter') && state.selectedIds.length === 1) return startEdit(state, state.selectedIds[0]);
+  // Tool shortcuts (see TOOL_KEYS). With one item selected letters never get this far: they're
+  // typed into it (see TextEditOverlay).
   const tool = toolForKey(key);
-  if (tool) return { ...state, tool, msg: `tool: ${tool}` };
-  const delta = moveDelta(key, GRID * (shift ? BIG_STEP : 1));
+  if (tool) return { ...state, tool, toolLocked: false, msg: `tool: ${tool}` };
+  const delta = key.startsWith('Arrow') ? moveDelta(key, GRID * (shift ? BIG_STEP : 1)) : null;
   if (delta && state.selectedIds.length) {
     // Each arrow-key nudge here is its own atomic move (no transient/base to freeze), so
     // containment is decided fresh against the current doc every press — which for a single
@@ -1676,7 +1794,7 @@ function commitInsert(state: EditorState, label: string): EditorState {
  * recorded delete (checked against `state`, since the action itself can't tell).
  */
 function isDeleteAction(state: EditorState, action: Action): boolean {
-  if (action.type === 'DELETE_IDS') return true;
+  if (action.type === 'DELETE_IDS' || action.type === 'CUT') return true;
   if (action.type !== 'KEY') return false;
   if (['Delete', 'Backspace', 'd', 'x'].includes(action.key)) return true;
   return action.key === '.' && state.lastEdit?.kind === 'delete';
@@ -1693,7 +1811,14 @@ function sameIds(a: string[], b: string[]): boolean {
  * Delete, Delete removes both and reselects along the way).
  */
 export function reduce(state: EditorState, action: Action): EditorState {
-  const result = reduceCore(state, action);
+  let result = reduceCore(state, action);
+  // Selecting anything outside the entered group (or nothing at all) is leaving it.
+  if (
+    result.enteredGroup &&
+    !result.selectedIds.some((id) => groupIdOf(result.doc, id) === result.enteredGroup)
+  ) {
+    result = { ...result, enteredGroup: null };
+  }
   if (result === state || isDeleteAction(state, action) || sameIds(result.selectedIds, state.selectedIds)) {
     return result;
   }
@@ -1705,7 +1830,7 @@ export function reduce(state: EditorState, action: Action): EditorState {
  * cancels a pending `m`/`'` mark sequence: after `m` → click-elsewhere, the user has moved
  * on, and the next keypress must act normally instead of being swallowed as a mark letter. */
 const MOUSE_CANCEL_ACTIONS = new Set<Action['type']>([
-  'CLICK', 'DBL_CLICK', 'DRAG_START', 'SKETCH_START', 'MARQUEE_START',
+  'CLICK', 'DBL_CLICK', 'DRAG_START', 'DRAG_DUPLICATE', 'GROW_SHAPE', 'BEND_START', 'SKETCH_START', 'MARQUEE_START',
   'ENDPOINT_DRAG_START', 'WAYPOINT_DRAG_START', 'ELBOW_DRAG_START',
   'START_DRAW_AT', 'START_ARROW_AT', 'TEXT_AT', 'CONTEXT_MENU_OPEN',
 ]);
@@ -1739,23 +1864,23 @@ function reduceCore(state: EditorState, action: Action): EditorState {
       const hit = action.id ?? conn?.id ?? null;
       if (action.shift) {
         if (!hit) return { ...state, cursor: p, count: '' };
-        const has = state.selectedIds.includes(hit);
+        const unit = unitOf(state, hit);
+        const has = unit.every((i) => state.selectedIds.includes(i));
         return {
           ...state,
           cursor: p,
           selectedIds: has
-            ? state.selectedIds.filter((i) => i !== hit)
-            : [...state.selectedIds, hit],
+            ? state.selectedIds.filter((i) => !unit.includes(i))
+            : [...new Set([...state.selectedIds, ...unit])],
           activeId: has ? state.activeId : hit,
           count: '',
           msg: '',
         };
       }
-      const gid = hit ? groupIdOf(state.doc, hit) : undefined;
       return {
         ...state,
         cursor: p,
-        selectedIds: hit ? (gid ? groupMembers(state.doc, gid) : [hit]) : [],
+        selectedIds: hit ? unitOf(state, hit) : [],
         activeId: hit,
         count: '',
         msg: '',
@@ -1763,8 +1888,13 @@ function reduceCore(state: EditorState, action: Action): EditorState {
     }
 
     case 'DBL_CLICK': {
-      if (action.id) return startEdit(state, action.id);
-      return startTextInsert(state, action.p);
+      if (!action.id) return startTextInsert(state, action.p);
+      // Each double-click goes one level in: the group, then the text of the member.
+      const gid = groupIdOf(state.doc, action.id);
+      if (gid && gid !== state.enteredGroup) {
+        return { ...state, enteredGroup: gid, selectedIds: [action.id], activeId: action.id, msg: '' };
+      }
+      return startEdit(state, action.id);
     }
 
     case 'MOUSE_CURSOR': {
@@ -1783,27 +1913,54 @@ function reduceCore(state: EditorState, action: Action): EditorState {
     case 'DRAG_START': {
       if (state.selectedIds.includes(action.id)) return { ...state, base: state.doc, activeId: action.id };
       // Dragging an unselected item reselects it (or its whole group, if grouped).
-      const gid = groupIdOf(state.doc, action.id);
+      return { ...state, base: state.doc, selectedIds: unitOf(state, action.id), activeId: action.id };
+    }
+
+    case 'DRAG_DUPLICATE': {
+      const selectedIds = state.selectedIds.includes(action.id) ? state.selectedIds : unitOf(state, action.id);
+      const clip = yankSelection({ ...state, selectedIds });
+      if (!clip) return state;
+      const { shapes, connectors, idMap } = cloneItems(clip, 0, 0);
+      const doc: Doc = {
+        shapes: [...state.doc.shapes, ...shapes],
+        connectors: [...state.doc.connectors, ...connectors],
+      };
       return {
         ...state,
-        base: state.doc,
-        selectedIds: gid ? groupMembers(state.doc, gid) : [action.id],
-        activeId: action.id,
+        doc,
+        base: doc,
+        undoBase: state.doc,
+        selectedIds: [...shapes.map((s) => s.id), ...connectors.map((c) => c.id)],
+        activeId: idMap.get(action.id) ?? null,
       };
+    }
+
+    case 'GROW_SHAPE':
+      return growShape(state, action.id, action.p);
+
+    case 'OFFER_LINK': {
+      const c = state.selectedIds.length === 1 ? findConnector(state.doc, state.selectedIds[0]) : undefined;
+      // Alt says "exactly there, attached to nothing", so there's nothing to offer.
+      if (!c || !c.from.shapeId || c.to.shapeId || state.free) return state;
+      return { ...state, contextMenu: { screen: action.screen, world: action.world, picker: true, link: c.id } };
     }
 
     case 'DRAG_MOVE': {
       const src = state.base ?? state.doc;
-      const orig = findShape(src, action.id);
+      // While copying, the pointer still names the original; what moves is its copy.
+      const id = state.undoBase ? state.activeId : action.id;
+      const orig = id ? findShape(src, id) : undefined;
       if (!orig) return state;
-      const baseIds = state.selectedIds.includes(action.id) ? state.selectedIds : [action.id];
+      const baseIds = state.selectedIds.includes(orig.id) ? state.selectedIds : [orig.id];
       // `src` is the doc snapshot taken at DRAG_START, so re-deriving frame membership from it
       // on every move event yields the same set throughout the drag — containment is decided
       // once, at drag start. The one thing that does move it is a peer's edit arriving mid-drag
       // (COLLAB_OPS rebases `base` onto it, deliberately: the alternative is rolling their work
       // back out of the doc and broadcasting that as a delete), so a shape a peer drops inside
       // the frame mid-drag joins the drag.
-      const ids = frameContainedIds(src, baseIds);
+      // A copy brought its frame contents along already — and starts out exactly on top of the
+      // original, where asking what the frame contains would pick up the original's too.
+      const ids = state.undoBase ? baseIds : frameContainedIds(src, baseIds);
       return {
         ...state,
         doc: translateItems(src, ids, action.to.x - orig.x, action.to.y - orig.y),
@@ -1821,6 +1978,15 @@ function reduceCore(state: EditorState, action: Action): EditorState {
       const base = state.base ?? state.doc;
       const box = bboxOf(base, ids);
       if (!box) return state;
+      if (action.keepRatio && box.w > 0 && box.h > 0) {
+        const w = box.w * Math.max(action.w / box.w, action.h / box.h);
+        // Only one side can sit on the grid without bending the ratio; let it be the longer.
+        const min = Math.max(GRID / box.w, GRID / box.h);
+        const long = box.w >= box.h ? box.w : box.h;
+        const want = (w / box.w) * long;
+        const k = Math.max(min, (state.free ? want : snap(want)) / long);
+        return { ...state, doc: scaleShapes(base, ids, box.w * k, box.h * k, action.anchor, box.w, box.h) };
+      }
       const newW = state.free ? Math.max(1, action.w) : Math.max(GRID, snap(action.w));
       const newH = state.free ? Math.max(1, action.h) : Math.max(GRID, snap(action.h));
       return {
@@ -2035,7 +2201,7 @@ function reduceCore(state: EditorState, action: Action): EditorState {
       return { ...state, mode: 'normal', search: '' };
 
     case 'SET_TOOL':
-      return { ...state, tool: action.tool };
+      return { ...state, tool: action.tool, toolLocked: !!action.lock };
 
     case 'START_DRAW_AT': {
       const p = pointerPt(state, action.p);
@@ -2071,10 +2237,10 @@ function reduceCore(state: EditorState, action: Action): EditorState {
     }
 
     case 'TEXT_AT':
-      return startTextInsert(state, action.p);
+      return startTextInsert(state, action.p, action.link);
 
     case 'INSERT_SHAPE_AT':
-      return insertShapeAt(state, action.kind, action.p);
+      return insertShapeAt(state, action.kind, action.p, action.link);
 
     case 'CANCEL':
       return cancelTransient(state, { msg: '' });
@@ -2153,7 +2319,13 @@ function reduceCore(state: EditorState, action: Action): EditorState {
         w: Math.abs(b.x - a.x),
         h: Math.abs(b.y - a.y),
       };
-      const ids = itemsInRect(state.doc, r);
+      const inside = new Set(itemsInRect(state.doc, r));
+      // A group is caught whole or not at all; picking out part of one would tear it on the
+      // next drag. An arrow between two caught members may stick out without counting against it.
+      const caught = [...inside].filter((id) =>
+        unitOf(state, id).every((m) => inside.has(m) || !findShape(state.doc, m)),
+      );
+      const ids = [...new Set([...(action.add ? state.selectedIds : []), ...caught.flatMap((id) => unitOf(state, id))])];
       return {
         ...state,
         marquee: null,
@@ -2293,6 +2465,7 @@ function reduceCore(state: EditorState, action: Action): EditorState {
         // with the local edit it exists to undo — and broadcast that as a delete. Rebasing
         // them keeps `u` meaning "take back *my* edit", which is what the comment above says
         // undo is for.
+        undoBase: state.undoBase && applyOps(state.undoBase, action.ops),
         undo: rebaseHistory(state.undo, action.ops),
         redo: rebaseHistory(state.redo, action.ops),
         selectedIds: state.selectedIds.filter((id) => !removed.has(id)),
@@ -2320,7 +2493,7 @@ function reduceCore(state: EditorState, action: Action): EditorState {
      * Doesn't touch savedDoc — the adopted doc counts as unsaved changes. */
     case 'COLLAB_DOC':
       return cancelTransient(
-        { ...state, doc: action.doc, base: null },
+        { ...state, doc: action.doc, base: null, undoBase: null },
         {
           undo: [],
           redo: [],
@@ -2545,6 +2718,12 @@ function reduceCore(state: EditorState, action: Action): EditorState {
     case 'COPY':
       return copySelection(state);
 
+    case 'CUT': {
+      const copied = copySelection(state);
+      if (copied.clipboard === state.clipboard) return copied;
+      return { ...reduceCore(copied, { type: 'DELETE_IDS', ids: state.selectedIds }), msg: 'cut' };
+    }
+
     case 'PASTE_AT': {
       if (!state.clipboard) return { ...state, msg: 'clipboard empty' };
       return pasteClipboard(state, state.clipboard, action.p);
@@ -2553,7 +2732,7 @@ function reduceCore(state: EditorState, action: Action): EditorState {
     case 'SELECT_ALL': {
       const ids = [...state.doc.shapes.map((s) => s.id), ...state.doc.connectors.map((c) => c.id)];
       if (!ids.length) return state;
-      return { ...state, selectedIds: ids, msg: `${ids.length} selected` };
+      return { ...state, selectedIds: ids, enteredGroup: null, msg: `${ids.length} selected` };
     }
 
     case 'GROUP': {
@@ -2600,6 +2779,18 @@ function reduceCore(state: EditorState, action: Action): EditorState {
       // trailing the cursor. ADD_WAYPOINT still snaps — that one places a point by click,
       // where grid alignment costs nothing to aim for.
       return { ...state, doc: setConnectorWaypoint(state.doc, action.id, action.index, { ...action.p }) };
+
+    case 'WAYPOINT_DRAG_END':
+      return commitBase({ ...state, doc: dropFlatWaypoint(state.doc, action.id, action.index, action.tol) });
+
+    case 'BEND_START':
+      return {
+        ...state,
+        base: state.doc,
+        doc: insertConnectorWaypoint(state.doc, action.id, action.p),
+        selectedIds: [action.id],
+        activeId: action.id,
+      };
 
     case 'ELBOW_DRAG_START':
       return { ...state, base: state.doc, selectedIds: [action.id] };
@@ -2692,24 +2883,32 @@ function reduceCore(state: EditorState, action: Action): EditorState {
     case 'ADD_TEXT': {
       const trimmed = action.text.replace(/\s+$/, '');
       if (!trimmed) return state;
-      const at = snapPt(state.cursor);
+      const size = textShapeSize(trimmed);
+      const at = action.at
+        ? { x: snap(action.at.x - size.w / 2), y: snap(action.at.y - size.h / 2) }
+        : snapPt(state.cursor);
       const shape: Shape = {
         id: newId(),
         kind: 'text',
         x: at.x,
         y: at.y,
-        ...textShapeSize(trimmed),
+        ...size,
         label: trimmed,
       };
       return commit(state, addShape(state.doc, shape), { selectedIds: [shape.id], msg: 'text added' });
     }
 
-    case 'PASTE_CLIP':
+    case 'PASTE_CLIP': {
       // Mirrors the vim 'p' vs. Ctrl+D/plain-Ctrl+V split: paste at the
       // recorded cursor in vim-normal mode, offset-duplicate otherwise.
-      return state.vim && state.mode === 'normal'
-        ? pasteClipboard(state, action.clip)
-        : pasteWithOffset(state, action.clip, GRID * 2);
+      if (state.vim && state.mode === 'normal') return pasteClipboard(state, action.clip);
+      const v = action.view;
+      const box = bboxOf(action.clip, action.clip.shapes.map((s) => s.id));
+      const visible =
+        !v || !box || (box.x < v.x + v.w && box.x + box.w > v.x && box.y < v.y + v.h && box.y + box.h > v.y);
+      if (visible) return pasteWithOffset(state, action.clip, GRID * 2);
+      return pasteClipboard(state, action.clip, { x: v.x + (v.w - box.w) / 2, y: v.y + (v.h - box.h) / 2 });
+    }
 
     case 'INSERT_TEMPLATE': {
       const tpl = findTemplate(action.templateId);
@@ -2728,11 +2927,8 @@ function reduceCore(state: EditorState, action: Action): EditorState {
     }
 
     case 'CONTEXT_MENU_OPEN': {
-      let selectedIds = state.selectedIds;
-      if (action.id && !state.selectedIds.includes(action.id)) {
-        const gid = groupIdOf(state.doc, action.id);
-        selectedIds = gid ? groupMembers(state.doc, gid) : [action.id];
-      }
+      const selectedIds =
+        action.id && !state.selectedIds.includes(action.id) ? unitOf(state, action.id) : state.selectedIds;
       return {
         ...state,
         contextMenu: { screen: action.screen, world: action.world, id: action.id, picker: action.picker },

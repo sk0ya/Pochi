@@ -221,7 +221,7 @@ export function ContextMenu({
             className="direction-swatch"
             title={title}
             aria-label={title}
-            onClick={() => run({ type: 'INSERT_SHAPE_AT', kind, p: menu.world })}
+            onClick={() => run({ type: 'INSERT_SHAPE_AT', kind, p: menu.world, link: menu.link })}
           >
             {icon}
           </button>
@@ -230,7 +230,7 @@ export function ContextMenu({
           className="direction-swatch"
           title="テキスト"
           aria-label="テキスト"
-          onClick={() => run({ type: 'TEXT_AT', p: menu.world })}
+          onClick={() => run({ type: 'TEXT_AT', p: menu.world, link: menu.link })}
         >
           T
         </button>
@@ -309,6 +309,7 @@ export function ContextMenu({
               <div className="context-sep" />
             </>
           )}
+          <button onClick={() => run({ type: 'CUT' })}>切り取り (Ctrl+X)</button>
           <button onClick={() => run({ type: 'COPY' })}>コピー (Ctrl+C)</button>
           <button onClick={() => run({ type: 'DUPLICATE' })}>複製 (Ctrl+D)</button>
           <button className="danger" onClick={() => run({ type: 'DELETE_IDS', ids })}>

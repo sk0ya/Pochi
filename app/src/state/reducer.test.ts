@@ -1321,7 +1321,7 @@ describe('pen tool: SKETCH_END keeps the stroke as a freedraw shape', () => {
   });
 
   it('leaves the sketch tool behavior unchanged (still classifies)', () => {
-    let state = initialState(null, false); // default tool: sketch
+    let state = initialState(null, false); // anything but the pen classifies
     state = reduce(state, { type: 'SKETCH_START', p: { x: 0, y: 0 } });
     const pts = [];
     for (let i = 0; i <= 32; i++) {
@@ -1524,7 +1524,7 @@ describe('tool shortcuts (vim off)', () => {
 
   it('picks a tool by its letter and by its digit', () => {
     let st = initialState(null, false);
-    expect(st.tool).toBe('sketch');
+    expect(st.tool).toBe('select');
     expect(press(st, 'r').tool).toBe('rect');
     expect(press(st, '4').tool).toBe('rect');
     expect(press(st, 'v').tool).toBe('select');
@@ -1546,15 +1546,15 @@ describe('tool shortcuts (vim off)', () => {
       connectors: [],
     };
     let st = { ...initialState(doc, false), selectedIds: ['s1'] };
-    st = press(st, 'l');
-    expect(st.tool).toBe('sketch'); // 'l' is a nudge, not a tool key
+    st = press(st, 'ArrowRight');
+    expect(st.tool).toBe('select');
     expect(st.doc.shapes[0].x).toBeGreaterThan(100);
   });
 
   it('does not hijack the keys in vim mode, where they are the modal commands', () => {
     const st = initialState(null, true);
     const drawing = press(st, 'r');
-    expect(drawing.tool).toBe('sketch'); // unchanged
+    expect(drawing.tool).toBe('select'); // unchanged
     expect(drawing.mode).toBe('draw'); // vim's draw command still runs
   });
 });
@@ -2366,5 +2366,285 @@ describe('free placement (Alt) and frames as arrow targets', () => {
     st = reduce(st, { type: 'ENDPOINT_DRAG_MOVE', id: 'c1', end: 'to', p: { x: 150, y: 140 } });
     expect(st.doc.connectors[0].to.shapeId).toBeUndefined();
     expect(st.connectTarget).toBe(null);
+  });
+});
+
+/* ---- pointer model: what a gesture does depends on what it's on, not on the active tool ---- */
+
+const plain = (doc: Doc, selectedIds: string[] = []): EditorState => ({ ...initialState(doc, false), selectedIds });
+const conn = (id: string, from: Connector['from'], to: Connector['to'], extra: Partial<Connector> = {}): Connector => ({
+  id,
+  from,
+  to,
+  label: '',
+  ...extra,
+});
+const at = (shapeId: string) => ({ shapeId, x: 0, y: 0 });
+
+describe('copies', () => {
+  const pair = [rect('a', 0, 0), rect('b', GRID * 20, 0)];
+
+  it('puts a duplicated group in a group of its own', () => {
+    let st = reduce(plain({ shapes: pair, connectors: [] }, ['a', 'b']), { type: 'GROUP' });
+    const original = st.doc.shapes[0].groupId;
+    st = reduce(st, { type: 'DUPLICATE' });
+    const gids = st.doc.shapes.map((s) => s.groupId);
+    expect(gids.slice(0, 2)).toEqual([original, original]);
+    expect(gids[2]).toBe(gids[3]);
+    expect(gids[2]).toBeTruthy();
+    expect(gids[2]).not.toBe(original);
+  });
+
+  it('keeps pinned ends, bends and self-loops intact, shifted with the copy', () => {
+    const doc: Doc = {
+      shapes: pair,
+      connectors: [
+        conn('c', { ...at('a'), anchor: { x: 1, y: 0.1 } }, at('b'), { waypoints: [{ x: 100, y: 200 }] }),
+        conn('l', { shapeId: 'a', x: 0.5, y: 0 }, { shapeId: 'a', x: 1, y: 0.5 }),
+      ],
+    };
+    const st = reduce(plain(doc, ['a', 'b', 'c', 'l']), { type: 'DUPLICATE' });
+    for (const [i, orig] of doc.connectors.entries()) {
+      const shifted = connectorPath(doc, orig).map((p) => ({ x: p.x + GRID * 2, y: p.y + GRID * 2 }));
+      const copy = connectorPath(st.doc, st.doc.connectors[i + 2]);
+      expect(copy).toHaveLength(shifted.length);
+      copy.forEach((p, k) => {
+        expect(p.x).toBeCloseTo(shifted[k].x);
+        expect(p.y).toBeCloseTo(shifted[k].y);
+      });
+    }
+  });
+
+  it('brings a frame its contents', () => {
+    const doc: Doc = { shapes: [frame('F', 0, 0, GRID * 20, GRID * 20), rect('in', GRID * 2, GRID * 2)], connectors: [] };
+    const st = reduce(plain(doc, ['F']), { type: 'DUPLICATE' });
+    expect(st.doc.shapes.map((s) => s.kind)).toEqual(['frame', 'rect', 'frame', 'rect']);
+  });
+
+  it('does not stack repeated pastes on top of each other', () => {
+    let st = reduce(plain({ shapes: [pair[0]], connectors: [] }, ['a']), { type: 'COPY' });
+    const clip = st.clipboard!;
+    st = reduce(st, { type: 'PASTE_CLIP', clip });
+    st = reduce(st, { type: 'PASTE_CLIP', clip });
+    expect(new Set(st.doc.shapes.map((s) => s.x)).size).toBe(3);
+  });
+
+  it('pastes into view when what was copied has been scrolled away', () => {
+    let st = reduce(plain({ shapes: [pair[0]], connectors: [] }, ['a']), { type: 'COPY' });
+    st = reduce(st, { type: 'PASTE_CLIP', clip: st.clipboard!, view: { x: 5000, y: 5000, w: 800, h: 600 } });
+    const p = st.doc.shapes[1];
+    expect(p.x).toBeGreaterThan(5000);
+    expect(p.y).toBeGreaterThan(5000);
+  });
+
+  it('cuts in one undoable step', () => {
+    let st = reduce(plain({ shapes: pair, connectors: [] }, ['a']), { type: 'CUT' });
+    expect(st.doc.shapes.map((s) => s.id)).toEqual(['b']);
+    expect(st.clipboard?.shapes[0].id).toBe('a');
+    st = reduce(st, { type: 'UNDO' });
+    expect(st.doc.shapes).toHaveLength(2);
+  });
+});
+
+describe('Ctrl+drag copy (DRAG_DUPLICATE)', () => {
+  const doc: Doc = {
+    shapes: [frame('F', 0, 0, GRID * 20, GRID * 20), rect('in', GRID * 2, GRID * 2)],
+    connectors: [],
+  };
+  const start = () => reduce(plain(doc), { type: 'DRAG_DUPLICATE', id: 'F' });
+
+  it('leaves the originals alone and moves only the copies', () => {
+    const st = reduce(start(), { type: 'DRAG_MOVE', id: 'F', to: { x: GRID * 30, y: 0 } });
+    expect(st.doc.shapes.map((s) => s.x)).toEqual([0, GRID * 2, GRID * 30, GRID * 32]);
+  });
+
+  it('is one undo step, and Esc drops the copy', () => {
+    const moved = reduce(start(), { type: 'DRAG_MOVE', id: 'F', to: { x: GRID * 30, y: 0 } });
+    const done = reduce(moved, { type: 'DRAG_END' });
+    expect(done.undo).toHaveLength(1);
+    expect(reduce(done, { type: 'UNDO' }).doc).toBe(doc);
+    expect(key(moved, 'Escape').doc).toBe(doc);
+  });
+
+  it('leaves nothing behind when dropped where it started', () => {
+    const st = reduce(start(), { type: 'DRAG_END' });
+    expect(st.doc).toBe(doc);
+    expect(st.undo).toHaveLength(0);
+  });
+});
+
+describe('groups: stepping in and out', () => {
+  const g = { groupId: 'g' };
+  const doc: Doc = {
+    shapes: [{ ...rect('a', 0, 0), ...g }, { ...rect('b', GRID * 10, 0), ...g }, rect('c', GRID * 30, 0)],
+    connectors: [],
+  };
+  const click = (st: EditorState, id?: string, shift = false) =>
+    reduce(st, { type: 'CLICK', p: { x: 4000, y: 4000 }, id, shift });
+  const enter = () => reduce(click(plain(doc), 'a'), { type: 'DBL_CLICK', p: { x: 0, y: 0 }, id: 'a' });
+
+  it('double-click enters the group, a second one edits the member', () => {
+    const inside = enter();
+    expect(inside.selectedIds).toEqual(['a']);
+    expect(inside.mode).toBe('normal');
+    expect(reduce(inside, { type: 'DBL_CLICK', p: { x: 0, y: 0 }, id: 'a' }).mode).toBe('insert');
+  });
+
+  it('drags one member while inside', () => {
+    let st = reduce(enter(), { type: 'DRAG_START', id: 'b' });
+    st = reduce(st, { type: 'DRAG_MOVE', id: 'b', to: { x: GRID * 10, y: GRID * 9 } });
+    expect(st.doc.shapes.map((s) => s.y)).toEqual([0, GRID * 9, 0]);
+  });
+
+  it('Esc goes back out one level at a time', () => {
+    const group = key(enter(), 'Escape');
+    expect(group.selectedIds).toEqual(['a', 'b']);
+    expect(group.enteredGroup).toBeNull();
+    expect(key(group, 'Escape').selectedIds).toEqual([]);
+  });
+
+  it('selecting something else leaves the group', () => {
+    const st = click(click(enter(), 'c'), 'a');
+    expect(st.selectedIds).toEqual(['a', 'b']);
+  });
+
+  it('shift-click adds and removes the whole group', () => {
+    const both = click(click(plain(doc), 'c'), 'a', true);
+    expect(both.selectedIds).toEqual(['c', 'a', 'b']);
+    expect(click(both, 'b', true).selectedIds).toEqual(['c']);
+  });
+});
+
+describe('marquee', () => {
+  const sweep = (st: EditorState, a: Pt, b: Pt, add = false) =>
+    [
+      { type: 'MARQUEE_START', p: a } as const,
+      { type: 'MARQUEE_MOVE', p: b } as const,
+      { type: 'MARQUEE_END', add } as const,
+    ].reduce<EditorState>(reduce, st).selectedIds;
+
+  it('takes what it encloses, not what it touches', () => {
+    const doc: Doc = {
+      shapes: [frame('F', 0, 0, GRID * 40, GRID * 40), rect('in', GRID * 4, GRID * 4), rect('edge', GRID * 9, GRID * 4)],
+      connectors: [],
+    };
+    expect(sweep(plain(doc), { x: GRID * 3, y: GRID * 3 }, { x: GRID * 10, y: GRID * 10 })).toEqual(['in']);
+  });
+
+  it('never picks part of a group, and adds with shift', () => {
+    const doc: Doc = {
+      shapes: [{ ...rect('a', 0, 0), groupId: 'g' }, { ...rect('b', GRID * 20, 0), groupId: 'g' }, rect('c', 0, GRID * 10)],
+      connectors: [],
+    };
+    const left = [{ x: -10, y: -10 }, { x: GRID * 10, y: GRID * 20 }] as const;
+    expect(sweep(plain(doc), left[0], left[1])).toEqual(['c']);
+    expect(sweep(plain(doc, ['a', 'b']), left[0], left[1], true)).toEqual(['a', 'b', 'c']);
+  });
+});
+
+describe('insert tools', () => {
+  const draw = (st: EditorState) => {
+    const s = reduce(st, { type: 'START_DRAW_AT', kind: 'rect', p: { x: 0, y: 0 } });
+    return reduce(s, { type: 'CLICK', p: { x: GRID * 5, y: GRID * 5 } });
+  };
+
+  it('hand back to Select after one use unless locked', () => {
+    const st = initialState(null, false);
+    expect(draw(reduce(st, { type: 'SET_TOOL', tool: 'rect' })).tool).toBe('select');
+    expect(draw(reduce(st, { type: 'SET_TOOL', tool: 'rect', lock: true })).tool).toBe('rect');
+  });
+});
+
+describe('GROW_SHAPE', () => {
+  const doc: Doc = { shapes: [{ ...rect('a', 0, 0), color: '#e5484d', label: 'x' }], connectors: [] };
+  const grow = (st: EditorState) =>
+    reduce(reduce(st, { type: 'GROW_SHAPE', id: 'a', p: { x: GRID * 5, y: GRID * 2 } }), { type: 'INSERT_COMMIT', label: '' });
+
+  it('adds a connected look-alike on the clicked side as one undo step', () => {
+    const st = grow(plain(doc));
+    const [a, b] = st.doc.shapes;
+    expect(b).toMatchObject({ kind: 'rect', w: a.w, h: a.h, y: a.y, color: a.color, label: '' });
+    expect(b.x).toBeGreaterThan(a.x + a.w);
+    expect(st.doc.connectors[0]).toMatchObject({ from: { shapeId: 'a' }, to: { shapeId: b.id } });
+    expect(reduce(st, { type: 'UNDO' }).doc).toBe(doc);
+  });
+
+  it('finds a free spot for further branches', () => {
+    const st = grow(grow(grow(plain(doc))));
+    const [, ...grown] = st.doc.shapes;
+    expect(new Set(grown.map((s) => s.y)).size).toBe(3);
+    expect(new Set(grown.map((s) => s.x)).size).toBe(1);
+  });
+});
+
+describe('dropping an arrow on empty canvas', () => {
+  const doc: Doc = { shapes: [rect('a', 0, 0)], connectors: [] };
+  const drop = (free = false) => {
+    let st = reduce(plain(doc), { type: 'START_ARROW_AT', p: { x: GRID * 4, y: GRID * 2 }, shapeId: 'a' });
+    st = reduce(st, { type: 'SET_FREE', free });
+    st = reduce(st, { type: 'CLICK', p: { x: GRID * 14, y: GRID * 2 } });
+    return reduce(st, { type: 'OFFER_LINK', screen: { x: 0, y: 0 }, world: { x: GRID * 14, y: GRID * 2 } });
+  };
+
+  it('offers a shape, which lands at the tip and is attached', () => {
+    const st = drop();
+    const link = st.contextMenu?.link;
+    expect(link).toBe(st.doc.connectors[0].id);
+    const next = reduce(st, { type: 'INSERT_SHAPE_AT', kind: 'ellipse', p: st.contextMenu!.world, link });
+    const added = next.doc.shapes[1];
+    expect(added.x).toBe(GRID * 14);
+    expect(next.doc.connectors[0].to.shapeId).toBe(added.id);
+  });
+
+  it('keeps the loose arrow if nothing is picked, and offers nothing with Alt', () => {
+    expect(reduce(drop(), { type: 'CONTEXT_MENU_CLOSE' }).doc.connectors).toHaveLength(1);
+    expect(drop(true).contextMenu).toBeNull();
+  });
+});
+
+describe('bending a connector by its line', () => {
+  const doc: Doc = {
+    shapes: [rect('a', 0, 0), rect('b', GRID * 20, 0)],
+    connectors: [conn('c', at('a'), at('b'))],
+  };
+  const bend = (to: Pt) => {
+    let st = reduce(plain(doc), { type: 'BEND_START', id: 'c', p: { x: GRID * 12, y: GRID * 2 } });
+    st = reduce(st, { type: 'WAYPOINT_DRAG_MOVE', id: 'c', index: 0, p: to });
+    return reduce(st, { type: 'WAYPOINT_DRAG_END', id: 'c', index: 0, tol: 6 });
+  };
+
+  it('adds the bend, and straightens when it is dragged back onto the line', () => {
+    const bent = bend({ x: GRID * 12, y: GRID * 10 });
+    expect(bent.doc.connectors[0].waypoints).toEqual([{ x: GRID * 12, y: GRID * 10 }]);
+    expect(bent.undo).toHaveLength(1);
+    expect(bend({ x: GRID * 12, y: GRID * 2 + 3 }).doc.connectors[0].waypoints).toBeUndefined();
+  });
+
+  it('carries the bend along when both shapes move, not when one does', () => {
+    const bent = bend({ x: GRID * 12, y: GRID * 10 });
+    const move = (ids: string[]) => {
+      const st = reduce({ ...bent, selectedIds: ids }, { type: 'DRAG_START', id: 'a' });
+      return reduce(st, { type: 'DRAG_MOVE', id: 'a', to: { x: 0, y: GRID * 5 } }).doc.connectors[0].waypoints![0].y;
+    };
+    expect(move(['a', 'b'])).toBe(GRID * 15);
+    expect(move(['a'])).toBe(GRID * 10);
+  });
+});
+
+describe('DRAG_RESIZE with keepRatio', () => {
+  it('scales both sides alike', () => {
+    const doc: Doc = { shapes: [rect('a', 0, 0, GRID * 10, GRID * 5)], connectors: [] };
+    let st = reduce(plain(doc, ['a']), { type: 'DRAG_START', id: 'a' });
+    st = reduce(st, { type: 'DRAG_RESIZE', w: GRID * 20, h: GRID * 6, anchor: { x: 0, y: 0 }, keepRatio: true });
+    expect(st.doc.shapes[0]).toMatchObject({ w: GRID * 20, h: GRID * 10 });
+  });
+});
+
+describe('plain-mode keys on a selection', () => {
+  const doc: Doc = { shapes: [rect('a', 0, 0)], connectors: [] };
+  it('Enter and F2 open the text editor; ? opens help', () => {
+    expect(key(plain(doc, ['a']), 'Enter').mode).toBe('insert');
+    expect(key(plain(doc, ['a']), 'F2').mode).toBe('insert');
+    expect(key(plain(doc), '?').showHelp).toBe(true);
   });
 });

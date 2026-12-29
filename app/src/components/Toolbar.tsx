@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import type { Dispatch, ReactNode } from 'react';
 import type { RecentFile } from '../App';
 import type { ExportTheme } from '../model/svg';
@@ -9,8 +9,8 @@ import type { Action, EditorState, MouseTool } from '../state/reducer';
 // The shape tools use the drawn icons (see ShapeIcons.tsx); the rest stay text glyphs, none of
 // which is confusable with another.
 const TOOLS: Array<[MouseTool, ReactNode, string, string]> = [
-  ['select', '⬚', 'Select', '図形を作成しない (選択・移動・パンのみ)'],
-  ['sketch', '✏', 'Auto', '手描きで図形を自動判定(丸→楕円、角→四角、線→矢印)'],
+  ['select', '⬚', 'Select', '選択・移動。空白をドラッグで範囲選択、クリックで図形を追加'],
+  ['sketch', '✏', 'Auto', '手描きで図形を自動判定(丸→楕円、角→四角、三角→三角形)'],
   ['pen', '〰', 'Pen', '手描き線をそのまま残す(図形に変換しない)'],
   ['rect', <ShapeIcon kind="rect" />, 'Rect', 'ドラッグで四角を描く (r)'],
   ['ellipse', <ShapeIcon kind="ellipse" />, 'Ellipse', 'ドラッグで楕円を描く (e)'],
@@ -20,6 +20,10 @@ const TOOLS: Array<[MouseTool, ReactNode, string, string]> = [
   ['arrow', '→', 'Arrow', '図形から図形へドラッグで矢印 (a)'],
   ['text', 'T', 'Text', 'クリックでテキスト (t)'],
 ];
+
+/** Tools that hand back to Select after one use, unless double-clicked to stay on. */
+const ONE_SHOT = new Set<MouseTool>(['rect', 'ellipse', 'diamond', 'triangle', 'frame', 'arrow', 'text']);
+const LOCK_HINT = '。1回描くと選択に戻る(ダブルクリックで続けて描く)';
 
 function ImageAddIcon() {
   return (
@@ -210,20 +214,23 @@ export function Toolbar({
       </span>
       <span className="sep" />
       {TOOLS.map(([tool, icon, name, desc]) => (
+        <Fragment key={tool}>
+        {tool === 'rect' && <span className="sep" />}
         <button
-          key={tool}
-          className={`icon-btn${state.tool === tool ? ' active' : ''}`}
+          className={`icon-btn${state.tool === tool ? ' active' : ''}${state.tool === tool && state.toolLocked ? ' locked' : ''}`}
           onClick={() => dispatch({ type: 'SET_TOOL', tool })}
+          onDoubleClick={() => dispatch({ type: 'SET_TOOL', tool, lock: ONE_SHOT.has(tool) })}
           // The key hints are shown only with vim off, which is where TOOL_KEYS applies — in
           // vim mode those same letters are the modal draw commands, not tool switches.
           title={
             state.vim
-              ? `${name} — ${desc}`
-              : `${name} (${TOOL_KEYS[tool].join(' / ')}) — ${desc}`
+              ? `${name} — ${desc}${ONE_SHOT.has(tool) ? LOCK_HINT : ''}`
+              : `${name} (${TOOL_KEYS[tool].join(' / ')}) — ${desc}${ONE_SHOT.has(tool) ? LOCK_HINT : ''}`
           }
         >
           {icon}
         </button>
+        </Fragment>
       ))}
       <button
         className="icon-btn"
