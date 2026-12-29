@@ -96,6 +96,8 @@ export function TextEditOverlay({
     // extend. Ctrl+A is still there for a deliberate replace.
     const end = ta.value.length;
     ta.setSelectionRange(end, end);
+    // With vim on, a text that's already written opens in NORMAL, unless it was opened to write.
+    if (state.vim && editing && !state.editingInsert && ta.value) vim.start(ta.value, 'normal');
     // Deliberately not on `editing`: armed → editing keeps the element, caret and all.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mountKey]);

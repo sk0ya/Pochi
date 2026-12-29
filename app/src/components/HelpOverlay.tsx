@@ -20,7 +20,7 @@ const rows: Array<[string, string]> = [
   ['u / Ctrl+r', '元に戻す / やり直す'],
   ['z', '選択した図形や最後にクリックした場所を画面の中央に'],
   ['Esc', 'キャンセル / 選択解除'],
-  ['文字編集のVim(ツールバーの Vim / /vim on・off)', '図形などの文字と下の入力欄を編集するときだけ、Vimのキーを使う。図形の操作は変わらない。INSERTで始まり、EscでNORMAL、もう一度Escで確定(下の入力欄では閉じる)。Enterはどのモードでも確定'],
+  ['文字編集のVim(ツールバーの Vim / /vim on・off)', '図形などの文字と下の入力欄を編集するときだけ、Vimのキーを使う。図形の操作は変わらない。文字のある図形はNORMAL、空の図形やiで開いたときはINSERTで始まる。INSERTのEscでNORMAL、NORMALのEscで確定(下の入力欄では閉じる)。Enterはどのモードでも確定'],
   ['Vim: NORMALのキー', 'h j k l / w b e / 0 $ / gg G で移動、i I a A o O で入力、d c y + 移動や iw、dd cc yy x D、p で貼り付け、v V で選択、u と Ctrl+r(Ctrl+Z / Ctrl+Y も可)。カウント可。日本語の単語は漢字・ひらがな・カタカナなどの境目で区切る'],
   ['Vim: Escで確定してしまうとき', 'ブラウザ拡張のVimiumがEscを取っている。Vimiumの設定の Excluded URLs and keys に https://sk0ya.github.io/Pochi/* を追加する(キーの欄は空)'],
   ['/svg / /png [light|dark]', '選択中の図形(なければ全体)を書き出す。引数なしは画面テーマ、light / dark を付けるとその回だけ上書き'],

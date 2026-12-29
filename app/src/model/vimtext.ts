@@ -60,7 +60,7 @@ export interface VimResult {
   commit: boolean;
 }
 
-/** Editing starts in INSERT. Pass the previous edit's register to carry a yank across labels. */
+/** Editing starts in INSERT (see `vimNormal` for the other way). Pass the previous edit's register to carry a yank across labels. */
 export function createVim(
   text: string,
   cursor = text.length,
@@ -78,6 +78,11 @@ export function createVim(
     redo: [],
     insertFrom: { text, cursor },
   };
+}
+
+/** `s`, just created, in NORMAL instead: for opening a text that's already written. */
+export function vimNormal(s: VimText): VimText {
+  return { ...s, mode: 'normal' };
 }
 
 /** What the textarea holds in INSERT, after typing or after the caret was moved. Call it before

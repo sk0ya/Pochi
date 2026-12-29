@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
-import { createVim, vimInput, vimKey, vimSelect, vimSelection } from '../model/vimtext';
+import { createVim, vimInput, vimKey, vimNormal, vimSelect, vimSelection } from '../model/vimtext';
 import type { VimMode, VimRegister, VimText } from '../model/vimtext';
 
 /** What was last yanked or deleted, shared by every text there is to edit. */
@@ -9,8 +9,8 @@ let register: VimRegister = { text: '', linewise: false };
 export interface VimField {
   /** Null while vim is off. */
   status: { mode: VimMode; pending: string } | null;
-  /** Begins a new edit, in INSERT. */
-  start: (text?: string) => void;
+  /** Begins a new edit, in INSERT with the cursor at the end, or in NORMAL at the start. */
+  start: (text?: string, mode?: 'insert' | 'normal') => void;
   /** True if vim took the key. False leaves it to the field — including the Enter or Esc that
    * means the user is done, which each field finishes in its own way. */
   onKeyDown: (e: React.KeyboardEvent<HTMLTextAreaElement>) => boolean;
@@ -34,9 +34,14 @@ export function useVimText(
     setStatus((s) => (s.mode === next.mode && s.pending === next.pending ? s : { mode: next.mode, pending: next.pending }));
   };
 
-  const start = (text = ref.current?.value ?? '') => {
+  const start = (text = ref.current?.value ?? '', mode: 'insert' | 'normal' = 'insert') => {
+    const ta = ref.current;
+    if (enabled && ta && mode === 'normal') {
+      show(ta, vimNormal(createVim(text, 0, register)));
+      return;
+    }
     set(createVim(text, text.length, register));
-    if (ref.current) ref.current.readOnly = false;
+    if (ta) ta.readOnly = false;
   };
 
   // Turned on or off with a text open: either way it's a plain textarea from here.

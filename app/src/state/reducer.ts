@@ -200,6 +200,9 @@ export interface EditorState {
   marquee: { a: Pt; b: Pt } | null;
   editingId: string | null;
   editingIsNew: boolean;
+  /** The edit was opened to write rather than to look around: with vim on it starts in INSERT
+   * even though there's text already. An empty one always does. */
+  editingInsert: boolean;
   /**
    * Size the shape being edited had when the edit started — the floor the label auto-fit
    * (see fitToLabel) may grow past but never shrinks below, so the box can't collapse out
@@ -406,6 +409,7 @@ export function initialState(doc: Doc | null, vim: boolean, fileName: string | n
     marquee: null,
     editingId: null,
     editingIsNew: false,
+    editingInsert: false,
     editingBox: null,
     hint: null,
     clipboard: null,
@@ -948,7 +952,7 @@ function startTextInsert(state: EditorState, p: Pt, link?: string): EditorState 
   return editNew(state, attachLink(addShape(state.doc, shape), link, shape), shape);
 }
 
-function startEdit(state: EditorState, id: string): EditorState {
+function startEdit(state: EditorState, id: string, insert = false): EditorState {
   const s = findShape(state.doc, id);
   return {
     ...state,
@@ -956,6 +960,7 @@ function startEdit(state: EditorState, id: string): EditorState {
     mode: 'insert',
     editingId: id,
     editingIsNew: false,
+    editingInsert: insert,
     editingBox: s ? { w: s.w, h: s.h } : null,
     selectedIds: [id],
     activeId: id,
@@ -1287,7 +1292,7 @@ function handleKey(state: EditorState, key: string, ctrl: boolean, shift: boolea
   if (key === 'u') return reduceCore(state, { type: 'UNDO' });
   if (key === 'y') return reduceCore(state, { type: 'COPY' });
   if (key === '?') return { ...state, showHelp: !state.showHelp };
-  if ((key === 'F2' || key === 'Enter' || key === 'i') && state.selectedIds.length === 1) return startEdit(state, state.selectedIds[0]);
+  if ((key === 'F2' || key === 'Enter' || key === 'i') && state.selectedIds.length === 1) return startEdit(state, state.selectedIds[0], key === 'i');
   // Tool shortcuts (see TOOL_KEYS).
   const tool = toolForKey(key);
   if (tool) return { ...pickTool(state, tool), msg: `tool: ${tool}` };
@@ -2520,7 +2525,7 @@ function reduceCore(state: EditorState, action: Action): EditorState {
       // shape takes: a board is about something, and that something is the first thing to
       // write. Tab walks on from here through the headings and the rows.
       const title = inserted.selectedIds[0];
-      return title ? startEdit(inserted, title) : inserted;
+      return title ? startEdit(inserted, title, true) : inserted;
     }
 
     case 'CONTEXT_MENU_OPEN': {
