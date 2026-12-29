@@ -101,6 +101,7 @@ function FileMenu({
   onSave,
   onExportSvg,
   onExportExcalidraw,
+  onCopyText,
   onShare,
   recentFiles,
   onOpenRecent,
@@ -113,6 +114,7 @@ function FileMenu({
   onSave: () => void;
   onExportSvg: () => void;
   onExportExcalidraw: () => void;
+  onCopyText: (format: 'mermaid' | 'outline') => void;
   onShare: () => void;
   recentFiles: RecentFile[];
   onOpenRecent: (path: string) => void;
@@ -163,6 +165,13 @@ function FileMenu({
         Export Excalidraw
       </button>
       <div className="context-sep" />
+      <button onClick={run(() => onCopyText('mermaid'))} title=":mermaid — 選択範囲、なければ全体をMermaidのflowchartとしてコピー">
+        Copy as Mermaid
+      </button>
+      <button onClick={run(() => onCopyText('outline'))} title=":outline — 選択範囲、なければ全体を箇条書きとしてコピー">
+        Copy as 箇条書き
+      </button>
+      <div className="context-sep" />
       <button onClick={run(onShare)} title=":share — 共有URLをクリップボードにコピー">
         Share
       </button>
@@ -179,6 +188,7 @@ export function Toolbar({
   onOpen,
   onExportSvg,
   onExportExcalidraw,
+  onCopyText,
   onCopyPng,
   onImportImage,
   onShare,
@@ -203,6 +213,7 @@ export function Toolbar({
   onOpen: () => void;
   onExportSvg: () => void;
   onExportExcalidraw: () => void;
+  onCopyText: (format: 'mermaid' | 'outline') => void;
   onCopyPng: () => void;
   onImportImage: () => void;
   onShare: () => void;
@@ -236,6 +247,7 @@ export function Toolbar({
             onSave={onSave}
             onExportSvg={onExportSvg}
             onExportExcalidraw={onExportExcalidraw}
+            onCopyText={onCopyText}
             onShare={onShare}
             recentFiles={recentFiles}
             onOpenRecent={onOpenRecent}

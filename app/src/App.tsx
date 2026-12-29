@@ -42,7 +42,8 @@ import { flowKey, isArmedEditor, isTextEntry } from './dom';
 import * as library from './library';
 import type { LibraryEntry, LibraryIndex } from './library';
 import { parseDiagram } from './model/diagramText';
-import { findShape, subsetDoc } from './model/doc';
+import { hasText, toMermaid, toOutline } from './model/diagramWrite';
+import { findShape, frameContainedIds, subsetDoc } from './model/doc';
 import { encodeImageForStorage, heavyImageShapes, shouldReencodeImage } from './model/image';
 import { exportBackground, exportSvg, exportViewport } from './model/svg';
 import type { ExportTheme } from './model/svg';
@@ -1132,6 +1133,27 @@ export default function App() {
     }
   }, []);
 
+  /** Copies the selection (or everything) as text the text bar can read back. */
+  const doCopyText = useCallback(async (format: 'mermaid' | 'outline') => {
+    const s = stateRef.current;
+    const target = s.selectedIds.length ? subsetDoc(s.doc, frameContainedIds(s.doc, s.selectedIds)) : s.doc;
+    if (!hasText(target)) {
+      dispatch({ type: 'MSG', msg: '書き出す図形がありません' });
+      return;
+    }
+    const text = format === 'mermaid' ? toMermaid(target) : toOutline(target);
+    const what = format === 'mermaid' ? 'Mermaid' : '箇条書き';
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('clipboard API unavailable');
+      await navigator.clipboard.writeText(text);
+      dispatch({ type: 'MSG', msg: `${what}としてコピーしました` });
+    } catch {
+      const file = format === 'mermaid' ? 'diagram.mmd' : 'diagram.txt';
+      downloadFile(file, text, 'text/plain');
+      dispatch({ type: 'MSG', msg: `クリップボードが使えないため ${file} をダウンロードしました` });
+    }
+  }, []);
+
   /** Builds a `#d=<payload>` share URL for the current doc and copies it to the OS clipboard,
    * falling back to a `prompt()` dialog (so the user can still copy it manually) when the
    * Clipboard API is unavailable or denied. The base URL is the public GitHub Pages
@@ -1270,6 +1292,8 @@ export default function App() {
           return format === 'png' ? themed(theme, doCopyPng) : false;
         },
       },
+      { names: ['mermaid'], desc: 'Mermaidとしてコピー(選択範囲、なければ全体)', run: () => doCopyText('mermaid') },
+      { names: ['outline', 'list'], desc: '箇条書きとしてコピー(選択範囲、なければ全体)', run: () => doCopyText('outline') },
       { names: ['share'], desc: '共有URLをコピー', run: doShare },
       { names: ['save', 'w', 'write'], arg: '[名前]', desc: '保存', run: ([name]) => save(name) },
       { names: ['open', 'o', 'e'], desc: 'ファイルを開く', run: open },
@@ -1321,7 +1345,7 @@ export default function App() {
       },
       { names: ['q', 'quit'], desc: '終了', run: () => window.close() },
     ];
-  }, [save, open, requestNew, doExportSvg, doExportExcalidraw, doCopyPng, doShare, doOptimize, startCollab, leaveCollab, closeTextBar, viewport]);
+  }, [save, open, requestNew, doExportSvg, doExportExcalidraw, doCopyPng, doCopyText, doShare, doOptimize, startCollab, leaveCollab, closeTextBar, viewport]);
 
   const runLine = useCallback(
     async (raw: string, prefix: string) => {
@@ -1653,6 +1677,7 @@ export default function App() {
         onOpen={() => void open()}
         onExportSvg={() => void doExportSvg()}
         onExportExcalidraw={() => void doExportExcalidraw()}
+        onCopyText={(format) => void doCopyText(format)}
         onCopyPng={() => void doCopyPng()}
         onImportImage={() => void importImage()}
         onShare={() => void doShare()}
