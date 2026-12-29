@@ -1256,6 +1256,10 @@ export default function App() {
           else await doCopyPng(theme);
           break;
         }
+        case 'tidy':
+          if (rest[0] === undefined || rest[0] === 'right' || rest[0] === 'down') dispatch({ type: 'TIDY', dir: rest[0] });
+          else dispatch({ type: 'MSG', msg: 'usage: :tidy [right|down]' });
+          break;
         case 'share':
           await doShare();
           break;

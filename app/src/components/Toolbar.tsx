@@ -34,6 +34,17 @@ function HandIcon() {
   );
 }
 
+function TidyIcon() {
+  return (
+    <svg className="toolbar-action-icon" viewBox="0 0 20 20" aria-hidden="true">
+      <rect x="2" y="7.25" width="5.5" height="5.5" rx="1" />
+      <rect x="12.5" y="2.5" width="5.5" height="5.5" rx="1" />
+      <rect x="12.5" y="12" width="5.5" height="5.5" rx="1" />
+      <path d="M7.5 10H10M12.500 5.250H10v9.500h2.500" />
+    </svg>
+  );
+}
+
 function ImageAddIcon() {
   return (
     <svg className="toolbar-action-icon image-add-icon" viewBox="0 0 20 20" aria-hidden="true">
@@ -263,6 +274,14 @@ export function Toolbar({
         title="Fit — 全体を画面に収める"
       >
         ⤢
+      </button>
+      <button
+        className="icon-btn"
+        onClick={() => dispatch({ type: 'TIDY' })}
+        title="自動整形 — 矢印の向きに沿って並べ直す。選択範囲だけ、未選択なら全体 (:tidy)"
+        aria-label="自動整形"
+      >
+        <TidyIcon />
       </button>
       <span className="sep" />
       <button

@@ -23,8 +23,9 @@ const rows: Array<[string, string]> = [
   ['n / N', '直前の検索の次 / 前の一致へジャンプ(循環)'],
   ['z / + / -', 'カーソルを画面中央に表示 / ズームイン / ズームアウト'],
   ['Esc', 'キャンセル / 選択解除'],
-  [':', 'コマンド入力。:w 保存、:o / :e 開く、:new 新規、:svg SVG書き出し、:png PNGコピー、:export excalidraw Excalidraw書き出し、:share URL共有、:optimize 画像を縮小、:collab 共同編集、:theme テーマ切替、:vim on/off、:q 終了'],
+  [':', 'コマンド入力。:w 保存、:o / :e 開く、:new 新規、:tidy 自動整形、:svg SVG書き出し、:png PNGコピー、:export excalidraw Excalidraw書き出し、:share URL共有、:optimize 画像を縮小、:collab 共同編集、:theme テーマ切替、:vim on/off、:q 終了'],
   [':svg / :png [light|dark]', '選択中の図形(なければ全体)を書き出す。引数なしは画面テーマ、light / dark を付けるとその回だけ上書き'],
+  ['自動整形(ツールバーの分岐アイコン / :tidy [right|down])', '矢印の向きに沿って図形を並べ直す。複数選択していればその範囲だけ、していなければ全体。グループ、フレームとその中身、手で曲げた矢印でつながった図形は、形を保ったまままとめて動く。フレームの中を整えるときは中の図形を選んでから。1回のundoで戻る'],
   [
     ':optimize',
     '文書内の画像を保存用に再エンコードしてファイルを小さくする。新しく貼った画像は自動で縮小されるので、これが効くのは古いファイルや取り込んだ図。縮小は非可逆だが1回のundoなので u で元に戻せる。SVGアイコンとGIFは対象外',

@@ -944,7 +944,7 @@ function frameHolds(frame: Shape, s: Shape): boolean {
  * `computeFrameIds`), so what moves together here is what lands in a frame over there —
  * modulo nested frames, which that one places by centre like anything else.
  */
-function frameOwners(doc: Doc): Map<string, string> {
+export function frameOwners(doc: Doc): Map<string, string> {
   const frames = doc.shapes.filter((s) => s.kind === 'frame');
   const owner = new Map<string, string>();
   for (const s of doc.shapes) {

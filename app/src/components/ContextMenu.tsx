@@ -263,6 +263,7 @@ export function ContextMenu({
                   </button>
                 ))}
               </div>
+              <button onClick={() => run({ type: 'TIDY' })}>矢印に沿って自動整形</button>
               <div className="context-sep" />
             </>
           )}

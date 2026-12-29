@@ -2737,3 +2737,24 @@ describe('vim cursor', () => {
     expect(st.view).toEqual({ x: 800 - GRID * 2 - 900, y: 0, scale: 1 });
   });
 });
+
+describe('TIDY', () => {
+  const link = (from: string, to: string): Connector => ({
+    id: from + to, from: { shapeId: from, x: 0, y: 0 }, to: { shapeId: to, x: 0, y: 0 }, label: '',
+  });
+  const doc: Doc = {
+    shapes: [rect('a', 0, 0), rect('b', GRID * 9, GRID * 2), rect('c', GRID * 20, GRID)],
+    connectors: [link('a', 'b'), link('b', 'c')],
+  };
+
+  it('lines everything up as one undo step', () => {
+    const st = reduce(plain(doc), { type: 'TIDY' });
+    expect(new Set(st.doc.shapes.map((s) => s.y)).size).toBe(1);
+    expect(reduce(st, { type: 'UNDO' }).doc).toBe(doc);
+  });
+
+  it('leaves no undo step when nothing moves', () => {
+    const st = reduce(plain(doc), { type: 'TIDY' });
+    expect(reduce(st, { type: 'TIDY' }).undo).toBe(st.undo);
+  });
+});

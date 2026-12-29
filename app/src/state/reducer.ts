@@ -48,6 +48,8 @@ import type { AppliedOps } from '../collab/sync';
 import { classifyStroke, strokeToFreedraw } from '../model/sketch';
 import type { AlignEdge, DistributeAxis } from '../model/doc';
 import { buildBoard, findFramework } from '../model/frameworks';
+import { tidyDoc } from '../model/layout';
+import type { FlowDir } from '../model/layout';
 import { findTemplate } from '../model/templates';
 import type { ArrowDirection, Connector, Doc, Endpoint, FontSize, IconAttribution, LoopSide, Pt, Shape, ShapeKind, StrokeWidthLevel, TextAlign, TriangleDirection } from '../model/types';
 import { GRID, emptyDoc, newId, snap, snapPt } from '../model/types';
@@ -367,6 +369,8 @@ export type Action =
   | { type: 'REORDER'; ids: string[]; dir: ReorderDir }
   | { type: 'ALIGN'; ids: string[]; edge: AlignEdge }
   | { type: 'DISTRIBUTE'; ids: string[]; axis: DistributeAxis }
+  /** Lines the selection (or everything) up along its arrows. */
+  | { type: 'TIDY'; dir?: FlowDir }
   | { type: 'DUPLICATE' }
   | { type: 'DELETE_IDS'; ids: string[] }
   | { type: 'COPY' }
@@ -2688,6 +2692,12 @@ function reduceCore(state: EditorState, action: Action): EditorState {
       if (action.ids.length < 3) return { ...state, msg: 'select 3+ items to distribute' };
       const msg = action.axis === 'h' ? '横に等間隔' : '縦に等間隔';
       return commit(state, distributeShapes(state.doc, action.ids, action.axis), { msg });
+    }
+
+    case 'TIDY': {
+      const doc = tidyDoc(state.doc, state.selectedIds.length ? state.selectedIds : undefined, action.dir);
+      if (doc === state.doc) return { ...state, msg: '整列するものはありません' };
+      return commit(state, doc, { msg: '整列しました' });
     }
 
     case 'DUPLICATE':
