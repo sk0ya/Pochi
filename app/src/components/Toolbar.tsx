@@ -10,7 +10,7 @@ import type { Action, EditorState, MouseTool } from '../state/reducer';
 // which is confusable with another.
 const TOOLS: Array<[MouseTool, ReactNode, string, string]> = [
   ['select', '⬚', 'Select', '選択・移動。空白をドラッグで範囲選択、クリックで図形を追加'],
-  ['hand', <HandIcon />, 'Hand', 'ドラッグで画面を動かす(どのツールでもホイール・Space+ドラッグで動く)'],
+  ['hand', <HandIcon />, 'Hand', 'ドラッグで画面を動かす。選択中の図形はそのまま動かせる(どのツールでもホイール・Space+ドラッグで動く)'],
   ['sketch', '✏', 'Auto', '手描きで図形を自動判定(丸→楕円、角→四角、三角→三角形)'],
   ['pen', '〰', 'Pen', '手描き線をそのまま残す(図形に変換しない)'],
   ['rect', <ShapeIcon kind="rect" />, 'Rect', 'ドラッグで四角を描く (r)'],

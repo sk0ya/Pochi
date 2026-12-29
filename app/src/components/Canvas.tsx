@@ -281,7 +281,7 @@ function ShapeView({
   // "alias" cursor is the honest affordance here, not "move".
   const bodyCursor = tool === 'arrow' ? 'alias' : INSERT_TOOLS.has(tool) ? 'crosshair' : 'move';
   return (
-    <g data-id={s.id} style={{ cursor: bodyCursor }}>
+    <g data-id={s.id} className={selected ? 'selected' : undefined} style={{ cursor: bodyCursor }}>
       {s.iconAttribution && <title>{iconAttributionTooltip(s.iconAttribution)}</title>}
       {/* A text shape is excluded: its own dashed outline below already switches to the halo
           colour, so a second ring around it would just read as a double border. */}
@@ -951,7 +951,14 @@ export function Canvas({
       drag.current = { ...newDrag('pan', e), right: true };
       return;
     }
-    if (e.button === 1 || (e.button === 0 && (space.current || state.tool === 'hand'))) {
+    // The hand moves the canvas, except where the press lands on what's already selected (or its
+    // handles): having picked something out, a drag on it means that thing.
+    const target = e.target as Element;
+    const pressedId = hitId(target);
+    const holdsSelection =
+      mode === 'normal' &&
+      (!!target.getAttribute?.('data-handle') || (!!pressedId && state.selectedIds.includes(pressedId)));
+    if (e.button === 1 || (e.button === 0 && (space.current || (state.tool === 'hand' && !holdsSelection)))) {
       e.preventDefault();
       drag.current = newDrag('pan', e);
       setIsPanning(true);
@@ -1568,7 +1575,7 @@ export function Canvas({
     // moving the connector, so it gets the same "creating" cursor.
     const bodyCursor = state.tool === 'arrow' ? 'crosshair' : 'move';
     return (
-      <g key={c.id} data-id={c.id}>
+      <g key={c.id} data-id={c.id} className={selected ? 'selected' : undefined}>
         <polyline
           points={points}
           fill="none"
@@ -1690,7 +1697,7 @@ export function Canvas({
     <svg
       ref={svgRef}
       // The grab cursor wins over every shape's own: whatever is pressed, the canvas moves.
-      className={`canvas${isPanning ? ' panning' : spaceDown || state.tool === 'hand' ? ' pannable' : ''}`}
+      className={`canvas${isPanning ? ' panning' : spaceDown || state.tool === 'hand' ? ' pannable' : ''}${state.tool === 'hand' && !spaceDown ? ' hand' : ''}`}
       style={{ cursor: bgCursor }}
       onMouseDown={(e) => onMouseDown(e)}
       onDoubleClick={onDoubleClick}

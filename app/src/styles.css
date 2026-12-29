@@ -1055,7 +1055,10 @@ img.icon-preview {
 }
 
 .canvas.pannable,
-.canvas.pannable * {
+.canvas.pannable:not(.hand) *,
+/* The hand tool leaves what's selected (and its handles) draggable, so those keep their own. */
+.canvas.hand [data-id]:not(.selected),
+.canvas.hand [data-id]:not(.selected) * {
   cursor: grab !important;
 }
 
