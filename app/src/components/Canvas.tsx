@@ -760,6 +760,8 @@ interface DragState {
   /** A press on an item with Shift/Ctrl: nothing has been told to the reducer yet, because
    * whether this is a toggle, a straight-line move or a copy is only known once it moves. */
   pending?: 'move' | 'copy';
+  /** A press on the one thing already selected: releasing without moving edits its text. */
+  edits?: boolean;
   /** kind === 'pan' with the right button: a press that never moves is a right-click instead. */
   right?: boolean;
   /** kind === 'arrowdrag': the shape whose connect dot was pressed. */
@@ -816,6 +818,8 @@ export function Canvas({
   // When `clickAt` last acted on a double-click, so the DOM's own `dblclick` for the same pair
   // doesn't act on it again (one level further into a group each time).
   const lastDouble = useRef(-Infinity);
+  // The click that opened the text editor on what was already selected (see the effect below).
+  const editClick = useRef<{ t: number; x: number; y: number } | null>(null);
   // Whether the press in progress already has a job — clearing a selection, leaving a text
   // editor, closing a menu or the picker, ending a transient mode. Such a click does only that:
   // it neither opens the shape picker nor inserts a shape. Captured on mousedown because by
@@ -1101,14 +1105,17 @@ export function Canvas({
     if (targetId) {
       const s = findShape(doc, targetId);
       const pending = !extend ? undefined : s && e.ctrlKey ? 'copy' : 'move';
+      // Not the press that just closed a menu or another text: that did its job already.
+      const edits =
+        !replayed && !extend && !state.contextMenu && state.selectedIds.length === 1 && state.selectedIds[0] === targetId;
       if (s) {
-        drag.current = { ...newDrag('move', e, targetId, { x: s.x, y: s.y, w: s.w, h: s.h }), extend, pending };
+        drag.current = { ...newDrag('move', e, targetId, { x: s.x, y: s.y, w: s.w, h: s.h }), extend, pending, edits };
         if (!pending) dispatch({ type: 'DRAG_START', id: targetId });
         return;
       }
       const c = findConnector(doc, targetId);
       if (c) {
-        drag.current = { ...newDrag('moveconn', e, targetId), extend, pending };
+        drag.current = { ...newDrag('moveconn', e, targetId), extend, pending, edits };
         if (!pending) dispatch({ type: 'DRAG_START', id: targetId });
       }
       return;
@@ -1389,6 +1396,13 @@ export function Canvas({
             return;
           }
           dispatch({ type: 'DRAG_END' });
+          if (d.edits && !d.moved) {
+            lastClick.current = null;
+            lastDouble.current = performance.now();
+            editClick.current = { t: lastDouble.current, x: e.clientX, y: e.clientY };
+            dispatch({ type: 'START_INSERT', id: d.id });
+            return;
+          }
           // `d.id`, not the release target: by now the first click has drawn the selection
           // outline and its handles over the shape, and the second press often lands on one
           // of those instead — they carry no data-id, so hit-testing the target here would
@@ -1464,6 +1478,27 @@ export function Canvas({
    * so each one registers once instead of re-binding on every render. */
   const handlers = useRef({ onMouseMove, onMouseUp, onWheel });
   handlers.current = { onMouseMove, onMouseUp, onWheel };
+
+  /* One click on a selected shape opens its text, but the habit is to double-click. The second
+   * press then lands on the new editor, where it would select a word for the next key to
+   * replace, or beside it on the shape, where it would close the editor again. So it's dropped. */
+  useEffect(() => {
+    const press = (e: MouseEvent) => {
+      const first = editClick.current;
+      editClick.current = null;
+      if (
+        !first ||
+        e.button !== 0 ||
+        performance.now() - first.t > DOUBLE_CLICK_MS ||
+        Math.hypot(e.clientX - first.x, e.clientY - first.y) > DOUBLE_CLICK_PX
+      ) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      window.addEventListener('mouseup', (up) => up.stopImmediatePropagation(), { capture: true, once: true });
+    };
+    window.addEventListener('mousedown', press, true);
+    return () => window.removeEventListener('mousedown', press, true);
+  }, []);
 
   /* A gesture's move/up halves live on `window`, not the svg: a drag routinely leaves the
    * canvas — dropping a shape against the toolbar, marquee-ing past the window edge — and it
