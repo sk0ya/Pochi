@@ -15,7 +15,7 @@ import {
   FRAME_BORDER_BAND,
   FRAME_LABEL_ZONE_H,
   FRAME_LABEL_ZONE_W,
-  frameBorderOrLabel,
+  hoverTarget,
   freedrawPathD,
   isSelfLoop,
   resolveEndpoint,
@@ -451,8 +451,8 @@ function ShapeView({
 const CONNECT_DOT_OFFSET = 18;
 /** Margin around a shape (beyond its bounds) that still counts as "hovering"
  * it, so the pointer can travel from the shape out to the connect dots
- * without the hover state dropping in between. Must exceed CONNECT_DOT_OFFSET. */
-const HOVER_MARGIN = 26;
+ * without the hover state dropping in between. Reaches the far side of the dots' own hit area. */
+const HOVER_MARGIN = 28;
 /** Half-length of the vim cursor's crosshair arms. */
 const CURSOR_ARM = 7;
 
@@ -477,23 +477,6 @@ const CLICK_SLOP = { auto: 12, pen: 8, draw: 8 };
  * when zoomed out. Shape/connector dash patterns are deliberately *not* run through this:
  * those belong to the drawing and scale with it, and the SVG export reproduces them verbatim. */
 const dash = (on: number, off: number, inv: number): string => `${on * inv} ${off * inv}`;
-
-/** Topmost shape whose bounds, expanded by `margin`, contain `p`. A frame's open interior
- * doesn't count (same reasoning as frameHitZone) — hovering a shape a frame contains must
- * not have the frame steal the hover state (and its connect dots) instead. Unlike frameHitZone,
- * which caps the outside reach at the border band, a frame stays hovered anywhere within `margin`
- * of its border (frameBorderOrLabel has no outer cap) so the pointer can reach the frame's own
- * connect dots, which float CONNECT_DOT_OFFSET (> band) outside the edge. */
-function shapeNear(doc: { shapes: Shape[] }, p: Pt, margin: number, band: number): Shape | undefined {
-  for (let i = doc.shapes.length - 1; i >= 0; i--) {
-    const s = doc.shapes[i];
-    if (p.x >= s.x - margin && p.x <= s.x + s.w + margin && p.y >= s.y - margin && p.y <= s.y + s.h + margin) {
-      if (s.kind === 'frame' && !frameBorderOrLabel(s, p, band)) continue;
-      return s;
-    }
-  }
-  return undefined;
-}
 
 /** Tooltip shown while hovering a connect dot. */
 const CONNECT_DOT_TITLE = 'クリックで隣に図形を追加 / ドラッグで矢印';
@@ -1104,8 +1087,8 @@ export function Canvas({
     // dots stay available — dragging one starts an arrow — without first having
     // to click away to leave the text editor.
     if (!d && (mode === 'normal' || mode === 'insert')) {
-      const near = shapeNear(doc, toWorld(e), HOVER_MARGIN * inv, FRAME_BORDER_BAND * inv);
-      setHoverId(near?.id ?? null);
+      const p = toWorld(e);
+      setHoverId((held) => hoverTarget(doc, p, held, HOVER_MARGIN * inv, FRAME_BORDER_BAND * inv)?.id ?? null);
     }
     if (mode === 'draw' || mode === 'arrow') {
       if (d && !d.moved) {

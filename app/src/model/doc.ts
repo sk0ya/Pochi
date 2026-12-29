@@ -172,7 +172,7 @@ export function frameHitZone(
  * how far outside still counts. Only the deep interior (inset by `band`, minus the label zone) is
  * excluded, so a shape a frame contains keeps the hover instead of the frame stealing it. Used
  * for hover, where a frame's connect dots float CONNECT_DOT_OFFSET outside the edge — farther
- * than the border band — so hover must reach them (see shapeNear in Canvas.tsx).
+ * than the border band — so hover must reach them (see `hoverTarget`).
  */
 export function frameBorderOrLabel(
   f: { x: number; y: number; w: number; h: number },
@@ -185,6 +185,43 @@ export function frameBorderOrLabel(
   const lw = Math.min(FRAME_LABEL_ZONE_W, f.w);
   const lh = Math.min(FRAME_LABEL_ZONE_H, f.h);
   return p.x <= f.x + lw && p.y <= f.y + lh;
+}
+
+/**
+ * The shape whose connect dots the pointer at `p` should bring up; `margin` is how far outside a
+ * shape still counts, so the pointer can get out to the dots.
+ *
+ * `heldId`, the shape already showing them, keeps them until the pointer has left its reach.
+ * Otherwise a close neighbour takes over on the way to a dot and the dot vanishes from under the
+ * pointer. Only a shape lying wholly inside the held one takes over at once: within a large
+ * enough container there'd be no leaving it to get at what it holds.
+ *
+ * A freehand stroke has no dots: it's a drawn line, not something to build a diagram onward from.
+ */
+export function hoverTarget(
+  doc: { shapes: Shape[] },
+  p: Pt,
+  heldId: string | null,
+  margin: number,
+  band: number,
+): Shape | undefined {
+  const reached = (s: Shape, m: number): boolean =>
+    s.kind !== 'freedraw' && withinBBox(s, p, m) && (s.kind !== 'frame' || frameBorderOrLabel(s, p, band));
+  const topmost = (m: number, ok: (s: Shape) => boolean = () => true): Shape | undefined => {
+    for (let i = doc.shapes.length - 1; i >= 0; i--) {
+      if (reached(doc.shapes[i], m) && ok(doc.shapes[i])) return doc.shapes[i];
+    }
+    return undefined;
+  };
+  const held = doc.shapes.find((s) => s.id === heldId);
+  if (held && reached(held, margin)) {
+    const inside = (s: Shape) =>
+      s.w * s.h < held.w * held.h &&
+      s.x >= held.x && s.y >= held.y && s.x + s.w <= held.x + held.w && s.y + s.h <= held.y + held.h;
+    return topmost(0, inside) ?? held;
+  }
+  // What the pointer is actually on beats what it's merely near.
+  return topmost(0) ?? topmost(margin);
 }
 
 /** Absolute (world-space) points of a freedraw stroke, decoded from the shape's

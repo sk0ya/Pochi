@@ -12,6 +12,7 @@ import {
   frameCardOrder,
   frameContainedIds,
   frameHitZone,
+  hoverTarget,
   PARALLEL_GAP,
   inscribedBox,
   isSelfLoop,
@@ -1050,5 +1051,46 @@ describe('parallel connectors between the same two shapes', () => {
     const doc: Doc = { shapes: [a, b], connectors: [conn('c1', 'a', 'b'), c2] };
     const [p] = connectorPath(doc, doc.connectors[0]);
     expect(p.y).toBeCloseTo(40);
+  });
+});
+
+describe('hoverTarget', () => {
+  const at = (id: string, x: number, y: number, w: number, h: number, kind: Shape['kind'] = 'rect'): Shape =>
+    ({ id, kind, x, y, w, h, label: '' });
+  const hover = (shapes: Shape[], x: number, y: number, held: string | null = null) =>
+    hoverTarget({ shapes }, { x, y }, held, 28, 8)?.id;
+
+  it('stays with the held shape until the pointer leaves its reach', () => {
+    const shapes = [at('a', 0, 0, 100, 60), at('b', 120, 0, 100, 60)];
+    expect(hover(shapes, 118, 30, 'a')).toBe('a');
+    expect(hover(shapes, 125, 30, 'a')).toBe('a'); // over b's body, but a's dot is right here
+    expect(hover(shapes, 130, 30, 'a')).toBe('b');
+    expect(hover(shapes, 95, 30, 'b')).toBe('b');
+  });
+
+  it('starts with the shape under the pointer, not a neighbour within reach', () => {
+    const shapes = [at('a', 0, 0, 100, 60), at('b', 110, 0, 100, 60)];
+    expect(hover(shapes, 95, 30)).toBe('a');
+    expect(hover(shapes, 95, 30, 'deleted')).toBe('a');
+  });
+
+  it('hands over to a shape inside the held one', () => {
+    const shapes = [at('outer', 0, 0, 400, 400), at('inner', 100, 100, 80, 60)];
+    expect(hover(shapes, 90, 120, 'outer')).toBe('outer');
+    expect(hover(shapes, 120, 120, 'outer')).toBe('inner');
+    expect(hover(shapes, 90, 120, 'inner')).toBe('inner');
+  });
+
+  it('lets go of a frame once the pointer is in its open interior', () => {
+    const shapes = [at('f', 0, 0, 400, 400, 'frame')];
+    expect(hover(shapes, 398, 200)).toBe('f');
+    expect(hover(shapes, 420, 200, 'f')).toBe('f');
+    expect(hover(shapes, 200, 200, 'f')).toBeUndefined();
+  });
+
+  it('ignores freehand strokes', () => {
+    const shapes = [at('a', 0, 0, 100, 60), at('pen', 50, 0, 200, 60, 'freedraw')];
+    expect(hover(shapes, 80, 30)).toBe('a');
+    expect(hover(shapes, 200, 30)).toBeUndefined();
   });
 });
