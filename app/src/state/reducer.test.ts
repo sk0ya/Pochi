@@ -2427,3 +2427,37 @@ describe('ADD_DIAGRAM', () => {
     expect(small.view.scale).toBeLessThan(1);
   });
 });
+
+describe('writing in and growing the selected shape by letter', () => {
+  const box = { id: 'a', kind: 'rect' as const, x: 400, y: 400, w: 160, h: 64, label: 'hi' };
+  const other = { ...box, id: 'b', x: 1200 };
+  const press = (key: string, selectedIds: string[]) =>
+    reduce(
+      { ...initialState({ shapes: [box, other], connectors: [] }, false), selectedIds },
+      { type: 'KEY', key, ctrl: false, shift: false },
+    );
+
+  it('i and I edit it', () => {
+    for (const key of ['i', 'I']) {
+      const s = press(key, ['a']);
+      expect(s.mode).toBe('insert');
+      expect(s.editingId).toBe('a');
+      expect(s.editingKeys).not.toBe('');
+    }
+  });
+
+  it.each([['a', 1, 0], ['A', -1, 0], ['o', 0, 1], ['O', 0, -1]])('%s grows one that way', (key, dx, dy) => {
+    const s = press(key, ['a']);
+    const added = s.doc.shapes[2];
+    expect([Math.sign(added.x - box.x), Math.sign(added.y - box.y)]).toEqual([dx, dy]);
+    expect(s.doc.connectors[0]).toMatchObject({ from: { shapeId: 'a' }, to: { shapeId: added.id } });
+    expect(s.editingId).toBe(added.id);
+  });
+
+  it('leaves a and o to the tools with none or several selected', () => {
+    for (const ids of [[], ['a', 'b']]) {
+      expect(press('a', ids).tool).toBe('arrow');
+      expect(press('o', ids).tool).toBe('frame');
+    }
+  });
+});

@@ -9,8 +9,11 @@ let register: VimRegister = { text: '', linewise: false };
 export interface VimField {
   /** Null while vim is off. */
   status: { mode: VimMode; pending: string } | null;
-  /** Begins a new edit, in INSERT with the cursor at the end, or in NORMAL at the start. */
-  start: (text?: string, mode?: 'insert' | 'normal') => void;
+  /** Begins a new edit, in INSERT with the cursor at the end. */
+  start: (text?: string) => void;
+  /** Begins one with `keys` typed in NORMAL at the start of the text. They should lead to INSERT
+   * if vim may be off: it works all the same then, on what is just a plain textarea. */
+  startWith: (keys: string) => void;
   /** True if vim took the key. False leaves it to the field — including the Enter or Esc that
    * means the user is done, which each field finishes in its own way. */
   onKeyDown: (e: React.KeyboardEvent<HTMLTextAreaElement>) => boolean;
@@ -34,14 +37,15 @@ export function useVimText(
     setStatus((s) => (s.mode === next.mode && s.pending === next.pending ? s : { mode: next.mode, pending: next.pending }));
   };
 
-  const start = (text = ref.current?.value ?? '', mode: 'insert' | 'normal' = 'insert') => {
-    const ta = ref.current;
-    if (enabled && ta && mode === 'normal') {
-      show(ta, vimNormal(createVim(text, 0, register)));
-      return;
-    }
+  const start = (text = ref.current?.value ?? '') => {
     set(createVim(text, text.length, register));
-    if (ta) ta.readOnly = false;
+    if (ref.current) ref.current.readOnly = false;
+  };
+  const startWith = (keys: string) => {
+    const ta = ref.current;
+    if (!ta) return;
+    const opened = vimNormal(createVim(ta.value, 0, register));
+    show(ta, [...keys].reduce((s, key) => vimKey(s, { key }).state, opened));
   };
 
   // Turned on or off with a text open: either way it's a plain textarea from here.
@@ -70,6 +74,7 @@ export function useVimText(
   return {
     status: enabled ? status : null,
     start,
+    startWith,
     onKeyDown: (e) => {
       if (!enabled || e.nativeEvent.isComposing || e.keyCode === 229) return false;
       const { state, handled, commit } = vimKey(pull(e.currentTarget), e);

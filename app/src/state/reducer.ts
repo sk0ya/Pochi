@@ -105,6 +105,14 @@ export const TOOL_KEYS: Record<MouseTool, string[]> = {
   text: ['t', '0'],
 };
 
+/** Keys that write in the one selected item, and the vim keys that go to the right place in its
+ * text: `i` the end, `I` the start. */
+export const EDIT_KEYS: Record<string, string | undefined> = { i: 'GA', I: 'I' };
+
+/** Keys that grow a new shape out of the one selected, like Alt+Shift+hjkl but easier to press.
+ * As in vim, the small letter goes on after it and the capital before. */
+export const GROW_KEYS: Record<string, LoopSide | undefined> = { a: 'right', A: 'left', o: 'bottom', O: 'top' };
+
 /** The tool a keypress selects, if any (see {@link TOOL_KEYS}). */
 export function toolForKey(key: string): MouseTool | undefined {
   for (const [tool, keys] of Object.entries(TOOL_KEYS)) {
@@ -200,9 +208,10 @@ export interface EditorState {
   marquee: { a: Pt; b: Pt } | null;
   editingId: string | null;
   editingIsNew: boolean;
-  /** The edit was opened to write rather than to look around: with vim on it starts in INSERT
-   * even though there's text already. An empty one always does. */
-  editingInsert: boolean;
+  /** The edit was opened to write at a certain place, given as the vim keys that go there from
+   * the start of the text (see EDIT_KEYS). '' = no place in particular: the end of the text, or
+   * NORMAL with vim on. */
+  editingKeys: string;
   /**
    * Size the shape being edited had when the edit started — the floor the label auto-fit
    * (see fitToLabel) may grow past but never shrinks below, so the box can't collapse out
@@ -409,7 +418,7 @@ export function initialState(doc: Doc | null, vim: boolean, fileName: string | n
     marquee: null,
     editingId: null,
     editingIsNew: false,
-    editingInsert: false,
+    editingKeys: '',
     editingBox: null,
     hint: null,
     clipboard: null,
@@ -952,7 +961,7 @@ function startTextInsert(state: EditorState, p: Pt, link?: string): EditorState 
   return editNew(state, attachLink(addShape(state.doc, shape), link, shape), shape);
 }
 
-function startEdit(state: EditorState, id: string, insert = false): EditorState {
+function startEdit(state: EditorState, id: string, keys = ''): EditorState {
   const s = findShape(state.doc, id);
   return {
     ...state,
@@ -960,7 +969,7 @@ function startEdit(state: EditorState, id: string, insert = false): EditorState 
     mode: 'insert',
     editingId: id,
     editingIsNew: false,
-    editingInsert: insert,
+    editingKeys: keys,
     editingBox: s ? { w: s.w, h: s.h } : null,
     selectedIds: [id],
     activeId: id,
@@ -1292,7 +1301,11 @@ function handleKey(state: EditorState, key: string, ctrl: boolean, shift: boolea
   if (key === 'u') return reduceCore(state, { type: 'UNDO' });
   if (key === 'y') return reduceCore(state, { type: 'COPY' });
   if (key === '?') return { ...state, showHelp: !state.showHelp };
-  if ((key === 'F2' || key === 'Enter' || key === 'i') && state.selectedIds.length === 1) return startEdit(state, state.selectedIds[0], key === 'i');
+  // Before the tools: with a shape selected `a` and `o` go on from it.
+  const side = GROW_KEYS[key];
+  if (side && currentShape(state)) return reduceCore(state, { type: 'GROW_SIDE', side });
+  const editKeys = key === 'F2' || key === 'Enter' ? '' : EDIT_KEYS[key];
+  if (editKeys !== undefined && state.selectedIds.length === 1) return startEdit(state, state.selectedIds[0], editKeys);
   // Tool shortcuts (see TOOL_KEYS).
   const tool = toolForKey(key);
   if (tool) return { ...pickTool(state, tool), msg: `tool: ${tool}` };
@@ -2525,7 +2538,7 @@ function reduceCore(state: EditorState, action: Action): EditorState {
       // shape takes: a board is about something, and that something is the first thing to
       // write. Tab walks on from here through the headings and the rows.
       const title = inserted.selectedIds[0];
-      return title ? startEdit(inserted, title, true) : inserted;
+      return title ? startEdit(inserted, title, EDIT_KEYS.i) : inserted;
     }
 
     case 'CONTEXT_MENU_OPEN': {

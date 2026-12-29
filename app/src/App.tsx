@@ -53,7 +53,7 @@ import { emptyDoc, GRID } from './model/types';
 import { copySvgAsPng } from './pngClipboard';
 import { decodeShareDoc, encodeShareDoc, fromCompactDoc, SHARE_URL_WARN_CHARS, toCompactDoc } from './share';
 import type { CompactDoc } from './share';
-import { IMAGE_MAX_DIM, initialState, isDirty, parseClipboard, reduce, serializeClipboard, TOOL_KEYS } from './state/reducer';
+import { IMAGE_MAX_DIM, initialState, isDirty, parseClipboard, reduce, serializeClipboard, EDIT_KEYS, GROW_KEYS, TOOL_KEYS } from './state/reducer';
 import type { Action, EditorState } from './state/reducer';
 
 const AUTOSAVE_KEY = 'pochi.autosave';
@@ -271,7 +271,9 @@ function parseExportTheme(arg: string | undefined): ExportTheme | undefined | nu
 /** Keys the reducer acts on (prevent browser defaults). */
 const HANDLED = new Set([
   ...Object.values(TOOL_KEYS).flat(),
-  'f', 'i', 'd', 'x', 'y', 'u', '?', 'Enter', 'Escape', 'F2', 'Delete', 'Backspace',
+  ...Object.keys(EDIT_KEYS),
+  ...Object.keys(GROW_KEYS),
+  'f', 'd', 'x', 'y', 'u', '?', 'Enter', 'Escape', 'F2', 'Delete', 'Backspace',
 ]);
 
 const ARROW_SIDE: Record<string, LoopSide | undefined> = {
