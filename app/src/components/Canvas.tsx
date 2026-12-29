@@ -1346,7 +1346,10 @@ export function Canvas({
             swallowMenu.current = d.moved;
             return;
           }
-          if (!d.moved) clickAt(e, hitId(e.target));
+          // The hand only claims drags; its clicks do what Select's do, picker included.
+          if (!d.moved) {
+            clickAt(e, hitId(e.target), false, state.tool === 'hand' && e.button === 0 && !space.current);
+          }
           return;
       }
     }
