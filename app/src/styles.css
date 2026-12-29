@@ -1171,6 +1171,41 @@ img.icon-preview {
   padding: 4px;
 }
 
+/* vim on a text being edited (components/useVimText.tsx) */
+.vim-badge {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--vim-mode);
+  color: #16171b;
+  font: 600 11px/16px ui-monospace, Consolas, Menlo, monospace;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.vim-badge b {
+  margin-left: 6px;
+}
+[data-vim='insert'] {
+  --vim-mode: #7aa2f7;
+}
+[data-vim='normal'] {
+  --vim-mode: #9ece6a;
+}
+[data-vim^='visual'] {
+  --vim-mode: #e0af68;
+}
+.text-edit[data-vim]:not([data-vim='insert']) {
+  border-style: solid;
+  border-color: var(--vim-mode);
+}
+/* The block cursor. On a blank line there's nothing to select, only a caret. */
+textarea[data-vim]:not([data-vim='insert']) {
+  caret-color: var(--vim-mode);
+}
+textarea[data-vim]:not([data-vim='insert'])::selection {
+  background: var(--vim-mode);
+  color: #16171b;
+}
+
 .toolbar button.icon-btn.locked {
   box-shadow: inset 0 -2px 0 var(--accent);
 }

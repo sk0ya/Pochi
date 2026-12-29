@@ -290,6 +290,15 @@ describe('undo', () => {
     expect(run('|abcd', 'xxuix<Esc><C-r>')).toBe('|xbcd');
   });
 
+  it('takes Ctrl+Z, Ctrl+Y and Ctrl+Shift+Z too, but not while inserting', () => {
+    const s = press(at('|ab'), 'x');
+    const undone = vimKey(s, { key: 'z', ctrlKey: true }).state;
+    expect(undone.text).toBe('ab');
+    expect(vimKey(undone, { key: 'y', ctrlKey: true }).state.text).toBe('b');
+    expect(vimKey(undone, { key: 'Z', ctrlKey: true, shiftKey: true }).state.text).toBe('b');
+    for (const key of ['z', 'y']) expect(vimKey(createVim('ab'), { key, ctrlKey: true }).handled).toBe(false);
+  });
+
   it('has no step for an INSERT that changed nothing', () => {
     const s = press(at('|abc'), 'xi<Esc>');
     expect(s.undo).toHaveLength(1);

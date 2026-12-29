@@ -574,8 +574,13 @@ const toNormal = (s: VimText): VimText => ({ ...s, mode: 'normal', cursor: clamp
 export function vimKey(s: VimText, e: VimKey): VimResult {
   const ignored: VimResult = { state: s, handled: false, commit: false };
   const to = (state: VimText, commit = false): VimResult => ({ state, handled: true, commit });
-  const ctrlR = e.key === 'r' && !!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey;
-  if ((e.ctrlKey || e.metaKey || e.altKey) && !(ctrlR && s.mode !== 'insert') && e.key !== 'Enter') return ignored;
+  // Ctrl+Z and Ctrl+Y as everywhere else in the app, and because a host that shows it in a browser
+  // may take Ctrl+R for reloading. INSERT leaves them to the textarea.
+  const ctrl = (!!e.ctrlKey || !!e.metaKey) && !e.altKey && s.mode !== 'insert';
+  const letter = e.key.toLowerCase();
+  const undoKey = ctrl && letter === 'z' && !e.shiftKey;
+  const redoKey = ctrl && (letter === 'y' || (letter === 'r' && !e.shiftKey) || (letter === 'z' && !!e.shiftKey));
+  if ((e.ctrlKey || e.metaKey || e.altKey) && !undoKey && !redoKey && e.key !== 'Enter') return ignored;
 
   // Enter means the same in every mode: done. Only INSERT has a use for Shift+Enter (and
   // Alt+Enter), the newline, and that's typing. Elsewhere it's swallowed, not let through to
@@ -597,7 +602,7 @@ export function vimKey(s: VimText, e: VimKey): VimResult {
 
   if (s.mode === 'insert') return ignored;
 
-  const key = ctrlR ? CTRL_R : (NAMED[e.key] ?? e.key);
+  const key = redoKey ? CTRL_R : undoKey ? 'u' : (NAMED[e.key] ?? e.key);
   // Shift on its own, Tab, F-keys, or a key an IME took ("Process"): none of them end a
   // command under way.
   if ([...key].length > 1) return ignored;

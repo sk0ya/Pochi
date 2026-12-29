@@ -1746,6 +1746,7 @@ export default function App() {
       </div>
       <TextBar
         open={textBar}
+        vim={state.vim}
         commands={commands}
         onDraw={drawText}
         onCommand={(line) => void runLine(line, '/')}

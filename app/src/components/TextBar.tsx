@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { findCommand, slashText, suggest } from '../commands';
 import type { Command } from '../commands';
+import { useVimText, VimBadge } from './useVimText';
 
 const HISTORY_MAX = 50;
 const BULLET = /^(\s*)([-*+•・]|\d{1,3}[.)])(\s*)/;
@@ -10,6 +11,7 @@ const BULLET = /^(\s*)([-*+•・]|\d{1,3}[.)])(\s*)/;
  * written is still there when it's opened again. */
 export function TextBar({
   open,
+  vim: vimOn,
   commands,
   onDraw,
   onCommand,
@@ -17,6 +19,7 @@ export function TextBar({
 }: {
   /** Null while hidden. Each opening is a new object; `slash` asks to start on a command. */
   open: { slash: boolean } | null;
+  vim: boolean;
   commands: Command[];
   /** False if the text couldn't be made into a diagram, which then stays to be fixed. */
   onDraw: (text: string) => boolean;
@@ -50,8 +53,14 @@ export function TextBar({
     setPick(l !== null && /\s$/.test(l) ? -1 : 0);
   };
 
+  const vim = useVimText(ref, vimOn, (next) => {
+    setRecall(null);
+    change(next);
+  });
+
   useEffect(() => {
     if (!open) return;
+    vim.start();
     if (open.slash && slashText(commands, text) === null) {
       remember(text);
       change('/');
@@ -80,6 +89,7 @@ export function TextBar({
   const run = (command: string) => {
     remember(`/${command}`);
     change('');
+    vim.start('');
     onCommand(command);
   };
   const submit = () => {
@@ -91,6 +101,7 @@ export function TextBar({
     } else if (text.trim() && onDraw(text)) {
       remember(text);
       change('');
+      vim.start('');
     }
   };
   /** Types `s` over the given range, as if by hand so Ctrl+Z in the bar takes it back. */
@@ -104,6 +115,13 @@ export function TextBar({
     // conversion. 229 is how some of them report that Enter.
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     const ta = e.currentTarget;
+    // A command is typed and run, not edited, and in an empty bar there's nothing to edit: there
+    // Esc goes on closing it at once.
+    if ((ta.readOnly || (text && line === null)) && vim.onKeyDown(e)) return;
+    if (ta.readOnly && e.key === 'Tab') {
+      e.preventDefault();
+      return;
+    }
     const { selectionStart: at, selectionEnd: end } = ta;
     const lineStart = text.lastIndexOf('\n', at - 1) + 1;
     if (e.key === 'Escape' || (e.ctrlKey && e.key === 'k')) {
@@ -190,11 +208,18 @@ export function TextBar({
           change(e.target.value);
         }}
         onKeyDown={onKeyDown}
+        onMouseDown={vim.onMouseDown}
+        data-vim={vim.status?.mode}
         placeholder="受付 -> 審査 -> 承認    箇条書きやMermaidも可。/ でコマンド"
         aria-label="文字で図を描く"
         spellCheck={false}
       />
-      <span className="textbar-keys">Enter 描く · Shift+Enter 改行 · Tab 字下げ</span>
+      <VimBadge status={vim.status} />
+      <span className="textbar-keys">
+        {vim.status && vim.status.mode !== 'insert'
+          ? 'Enter 描く · i 入力に戻る · Esc 閉じる'
+          : 'Enter 描く · Shift+Enter 改行 · Tab 字下げ'}
+      </span>
       <button className="textbar-close" onClick={onClose} title="閉じる (Esc)" aria-label="閉じる">
         ✕
       </button>

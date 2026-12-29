@@ -14,6 +14,7 @@ import type { LoopSide } from '../model/types';
 import { flowKey, isTextEntry } from '../dom';
 import { TEXT_START_BOX } from '../state/reducer';
 import type { Action, EditorState } from '../state/reducer';
+import { useVimText, VimBadge } from './useVimText';
 
 /** Border + padding of `.text-edit` in styles.css, in screen px. Under the global
  * `box-sizing: border-box` this chrome eats into the textarea's *text* area, so the element is
@@ -64,6 +65,13 @@ export function TextEditOverlay({
   // would put React between an IME and its own composition buffer.
   const [text, setText] = useState('');
 
+  /** The text changed, by typing or by vim: the box follows. */
+  const resize = (typed: string) => {
+    setText(typed);
+    dispatch({ type: 'INSERT_AUTOSIZE', label: typed });
+  };
+  const vim = useVimText(ref, state.vim, resize);
+
   // The value is uncontrolled, so a label changed from outside (undo, the sidebar, a peer)
   // needs a fresh textarea — but never in the middle of an edit, which would drop it.
   const label = shape?.label ?? conn?.label ?? '';
@@ -84,6 +92,7 @@ export function TextEditOverlay({
     const ta = ref.current;
     if (!ta) return;
     setText(ta.value);
+    vim.start();
     // Arming is a convenience and never takes the focus away from a field in use.
     if (!editing && isTextEntry(document.activeElement)) return;
     ta.focus({ preventScroll: true });
@@ -233,6 +242,13 @@ export function TextEditOverlay({
   };
 
   return (
+    <>
+    {editing && (
+      <VimBadge
+        status={vim.status}
+        style={{ position: 'absolute', left: style.left, top: `calc(${style.top}px - 22px)` }}
+      />
+    )}
     <textarea
       // Remount per edited item: the value is uncontrolled, so without this a second edit
       // opened without leaving insert mode would keep the previous item's text.
@@ -240,6 +256,7 @@ export function TextEditOverlay({
       ref={ref}
       className="text-edit"
       data-armed={!editing}
+      data-vim={editing ? vim.status?.mode : undefined}
       aria-hidden={!editing}
       style={style}
       defaultValue={label}
@@ -252,10 +269,9 @@ export function TextEditOverlay({
           return;
         }
         begin();
-        const typed = e.currentTarget.value;
-        setText(typed);
-        dispatch({ type: 'INSERT_AUTOSIZE', label: typed });
+        resize(e.currentTarget.value);
       }}
+      onMouseDown={vim.onMouseDown}
       onKeyDown={(e) => {
         if (!editing || e.nativeEvent.isComposing) return;
         // Esc *commits* here, unlike the draw/move/resize modes where it cancels — this
@@ -263,6 +279,10 @@ export function TextEditOverlay({
         // The whole point of the auto-recognise and double-click flows is "shape appears, type,
         // leave", so having Esc discard the text would break the app's main path.
         const flow = flowKey(e.nativeEvent);
+        if (!flow && vim.onKeyDown(e)) {
+          e.stopPropagation();
+          return;
+        }
         if (flow) {
           // Straight on to the next box, without an Enter in between.
           e.preventDefault();
@@ -293,5 +313,6 @@ export function TextEditOverlay({
       onBlur={commit}
       spellCheck={false}
     />
+    </>
   );
 }
