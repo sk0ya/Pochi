@@ -110,8 +110,14 @@ export const TOOL_KEYS: Record<MouseTool, string[]> = {
 export const EDIT_KEYS: Record<string, string | undefined> = { i: 'I', a: 'GA' };
 
 /** Keys that grow a new shape out of the one selected, like Alt+Shift+hjkl but easier to press.
- * The capitals of the keys that write in it: `I` before it, `A` after; `o` and `O` as in vim. */
-export const GROW_KEYS: Record<string, LoopSide | undefined> = { I: 'left', A: 'right', o: 'bottom', O: 'top' };
+ * `o` and `O` as in vim. `I` and `A`, the capitals of the keys that write in it, are for the one
+ * before and the one after along the arrows: that one is edited if it's there (see linkedShape). */
+export const GROW_KEYS: Record<string, { side: LoopSide; to?: 'before' | 'after' } | undefined> = {
+  I: { side: 'left', to: 'before' },
+  A: { side: 'right', to: 'after' },
+  o: { side: 'bottom' },
+  O: { side: 'top' },
+};
 
 /** The tool a keypress selects, if any (see {@link TOOL_KEYS}). */
 export function toolForKey(key: string): MouseTool | undefined {
@@ -260,7 +266,7 @@ export type Action =
   /** hjkl: on to the next shape that way. `middle` is the centre of the screen. */
   | { type: 'STEP_SIDE'; side: LoopSide; middle: Pt }
   /** Alt+Shift+hjkl: a new shape that way, connected and ready to be written in. */
-  | { type: 'GROW_SIDE'; side: LoopSide }
+  | { type: 'GROW_SIDE'; side: LoopSide; before?: boolean }
   /** After an arrow was dropped on empty canvas: offer a shape to put at its end. */
   | { type: 'OFFER_LINK'; screen: Pt; world: Pt }
   | { type: 'DRAG_MOVE'; id: string; to: Pt }
@@ -741,7 +747,24 @@ function insertShapeAt(state: EditorState, kind: DrawKind, p: Pt, link?: string)
  * wiring up each box. It copies the look and size but not the text. If the spot is taken (a
  * second branch off the same side), the new shape slides along that side to the first free one.
  */
-function growShape(state: EditorState, id: string, side: LoopSide): EditorState {
+/** The shape an arrow comes to `id` from ('before') or goes to ('after'); the nearest of several. */
+function linkedShape(doc: Doc, id: string, to: 'before' | 'after'): Shape | undefined {
+  const src = findShape(doc, id);
+  if (!src) return undefined;
+  const at = centerOf(src);
+  const away = (s: Shape) => Math.hypot(centerOf(s).x - at.x, centerOf(s).y - at.y);
+  return doc.connectors
+    .flatMap((c) => {
+      const [tail, head] = c.arrowDirection === 'start' ? [c.to, c.from] : [c.from, c.to];
+      const [here, there] = to === 'after' ? [tail, head] : [head, tail];
+      const s = here.shapeId === id && there.shapeId && there.shapeId !== id ? findShape(doc, there.shapeId) : undefined;
+      return s ? [s] : [];
+    })
+    .sort((a, b) => away(a) - away(b))[0];
+}
+
+/** With `before` the arrow comes from the new shape instead of going to it. */
+function growShape(state: EditorState, id: string, side: LoopSide, before = false): EditorState {
   const src = findShape(state.doc, id);
   if (!src) return state;
   // An image or a pen stroke has no blank version of itself to repeat.
@@ -770,8 +793,8 @@ function growShape(state: EditorState, id: string, side: LoopSide): EditorState 
   };
   const link: Connector = {
     id: newId(),
-    from: { shapeId: src.id, ...c },
-    to: { shapeId: shape.id, ...centerOf(shape) },
+    from: before ? { shapeId: shape.id, ...centerOf(shape) } : { shapeId: src.id, ...c },
+    to: before ? { shapeId: src.id, ...c } : { shapeId: shape.id, ...centerOf(shape) },
     label: '',
   };
   const doc = addConnector(addShape(state.doc, shape), link);
@@ -1302,8 +1325,13 @@ function handleKey(state: EditorState, key: string, ctrl: boolean, shift: boolea
   if (key === 'y') return reduceCore(state, { type: 'COPY' });
   if (key === '?') return { ...state, showHelp: !state.showHelp };
   // Before the tools: with a shape selected `a` writes in it and `o` goes on from it.
-  const side = GROW_KEYS[key];
-  if (side && currentShape(state)) return reduceCore(state, { type: 'GROW_SIDE', side });
+  const grow = GROW_KEYS[key];
+  const from = grow && currentShape(state);
+  if (from) {
+    const there = grow.to && linkedShape(state.doc, from.id, grow.to);
+    if (there) return startEdit(state, there.id, EDIT_KEYS.a);
+    return reduceCore(state, { type: 'GROW_SIDE', side: grow.side, before: grow.to === 'before' });
+  }
   const editKeys = key === 'F2' || key === 'Enter' ? '' : EDIT_KEYS[key];
   if (editKeys !== undefined && state.selectedIds.length === 1) return startEdit(state, state.selectedIds[0], editKeys);
   // Tool shortcuts (see TOOL_KEYS).
@@ -1525,7 +1553,7 @@ function reduceCore(state: EditorState, action: Action): EditorState {
       if (state.mode !== 'normal') return state;
       const src = currentShape(state);
       if (!src) return { ...state, msg: '伸ばす元の図形を1つ選んでください' };
-      const grown = growShape(state, src.id, action.side);
+      const grown = growShape(state, src.id, action.side, action.before);
       const shape = currentShape(grown);
       return shape ? { ...grown, cursor: snapPt(centerOf(shape)) } : grown;
     }

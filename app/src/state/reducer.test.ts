@@ -2450,8 +2450,29 @@ describe('writing in and growing the selected shape by letter', () => {
     const s = press(key, ['a']);
     const added = s.doc.shapes[2];
     expect([Math.sign(added.x - box.x), Math.sign(added.y - box.y)]).toEqual([dx, dy]);
-    expect(s.doc.connectors[0]).toMatchObject({ from: { shapeId: 'a' }, to: { shapeId: added.id } });
+    const [from, to] = key === 'I' ? [added.id, 'a'] : ['a', added.id];
+    expect(s.doc.connectors[0]).toMatchObject({ from: { shapeId: from }, to: { shapeId: to } });
     expect(s.editingId).toBe(added.id);
+  });
+
+  it('I and A edit the one before or after if an arrow leads there, o always adds', () => {
+    const far = { ...box, id: 'far', x: 2000 };
+    const link = (id: string, from: string, to: string, arrowDirection?: 'start') => ({
+      id, from: { shapeId: from, x: 0, y: 0 }, to: { shapeId: to, x: 0, y: 0 }, label: '', arrowDirection,
+    });
+    const on = (key: string, id: string, connectors: ReturnType<typeof link>[]) =>
+      reduce(
+        { ...initialState({ shapes: [box, other, far], connectors }, false), selectedIds: [id] },
+        { type: 'KEY', key, ctrl: false, shift: false },
+      );
+    const chain = [link('1', 'a', 'far'), link('2', 'a', 'b'), link('3', 'a', 'a')];
+    expect(on('A', 'a', chain).editingId).toBe('b');
+    expect(on('I', 'far', chain).editingId).toBe('a');
+    expect(on('A', 'a', chain).doc.shapes).toHaveLength(3);
+    // Drawn the other way round, with its head at the start.
+    expect(on('A', 'b', [link('1', 'a', 'b', 'start')]).editingId).toBe('a');
+    expect(on('I', 'a', chain).doc.shapes).toHaveLength(4);
+    expect(on('o', 'a', chain).doc.shapes).toHaveLength(4);
   });
 
   it('leaves a and o to the tools with none or several selected', () => {
