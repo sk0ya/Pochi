@@ -1352,7 +1352,10 @@ export default function App() {
         names: ['vim'],
         options: ['on', 'off'],
         desc: '文字を編集するときのVimキーを切り替える',
-        run: ([to]) => dispatch({ type: 'SET_VIM', on: to ? to === 'on' : !stateRef.current.vim }),
+        run: ([to]) => {
+          if (to !== undefined && to !== 'on' && to !== 'off') return false;
+          dispatch({ type: 'SET_VIM', on: to ? to === 'on' : !stateRef.current.vim });
+        },
       },
       {
         names: ['help', 'h'],
@@ -1444,6 +1447,18 @@ export default function App() {
         dispatch({ type: 'CONTEXT_MENU_CLOSE' });
         if (e.key === 'Escape') return;
       }
+      // The help covers the canvas: nothing behind it may change unseen. Keys the browser has a use
+      // for there (scrolling, copying, finding) are left to it, bar the ones that would open a
+      // dialog of its own.
+      if (s.showHelp) {
+        if (e.key === 'Escape' || e.key === '?') {
+          e.preventDefault();
+          dispatch({ type: 'TOGGLE_HELP' });
+        } else if (e.ctrlKey && ['s', 'o', 'd'].includes(e.key)) {
+          e.preventDefault();
+        }
+        return;
+      }
       // HINT mode needs the full alphabet for two-letter labels, not just the
       // fixed HANDLED set below.
       if (s.mode === 'hint') {
@@ -1460,7 +1475,7 @@ export default function App() {
       if (flow) {
         e.preventDefault();
         // A held key goes on moving but doesn't go on spawning boxes.
-        if (!s.showHelp && !(flow.grow && e.repeat)) nudgeOrGrow(flow);
+        if (!(flow.grow && e.repeat)) nudgeOrGrow(flow);
         return;
       }
 
@@ -1522,11 +1537,6 @@ export default function App() {
         }
         return;
       }
-      if (s.showHelp && (e.key === 'Escape' || e.key === '?')) {
-        e.preventDefault();
-        dispatch({ type: 'TOGGLE_HELP' });
-        return;
-      }
       if ((e.key === '/' || e.key === '／' || e.key === ':') && s.mode === 'normal' && !e.ctrlKey && !e.altKey && !e.metaKey) {
         e.preventDefault();
         setTextBar({ slash: true });
@@ -1554,7 +1564,7 @@ export default function App() {
         dispatch({ type: 'RESET_ZOOM', center: viewportCenter() });
         return;
       }
-      const step = s.mode === 'normal' && !s.showHelp ? stepSide(e) : null;
+      const step = s.mode === 'normal' ? stepSide(e) : null;
       if (step) {
         e.preventDefault();
         const v = visibleRect();
@@ -1584,7 +1594,7 @@ export default function App() {
         dispatch({ type: 'REPEAT', at: pointerOnCanvas() });
         return;
       }
-      if (e.key === 'p' && s.mode === 'normal' && !s.showHelp) {
+      if (e.key === 'p' && s.mode === 'normal') {
         e.preventDefault();
         if (s.clipboard) dispatch({ type: 'PASTE_CLIP', clip: s.clipboard, view: visibleRect() });
         return;
@@ -1597,7 +1607,7 @@ export default function App() {
       // On through the shapes. Tab only from a selection, and not from a button or field:
       // otherwise it goes on moving the focus around the page.
       const tab = e.key === 'Tab' && s.selectedIds.length > 0 && e.target === document.body;
-      if ((tab || e.key === 'w' || e.key === 'b') && s.mode === 'normal' && !s.showHelp) {
+      if ((tab || e.key === 'w' || e.key === 'b') && s.mode === 'normal') {
         e.preventDefault();
         dispatch({ type: 'KEY', key: e.key, ctrl: false, shift: e.shiftKey });
         dispatch({ type: 'REVEAL_SELECTION', ...viewport() });
@@ -1644,7 +1654,7 @@ export default function App() {
   /* paste an image or plain text from the OS clipboard */
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
-      if (isTextEntry(e.target)) return;
+      if (isTextEntry(e.target) || stateRef.current.showHelp) return;
       const items = e.clipboardData?.items;
       if (!items) return;
       const imageItem = Array.from(items).find((it) => it.type.startsWith('image/'));

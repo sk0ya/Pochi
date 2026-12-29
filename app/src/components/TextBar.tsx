@@ -77,7 +77,8 @@ export function TextBar({
     const ta = ref.current;
     if (!ta) return;
     ta.style.height = 'auto';
-    ta.style.height = `${ta.scrollHeight}px`;
+    // scrollHeight leaves out the border, which the height set here includes.
+    ta.style.height = `${ta.scrollHeight + ta.offsetHeight - ta.clientHeight}px`;
   }, [text, open]);
 
   useLayoutEffect(() => {
