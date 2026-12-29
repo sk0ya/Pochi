@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Dispatch, ReactNode } from 'react';
 import type { RecentFile } from '../App';
 import type { ExportTheme } from '../model/svg';
@@ -8,7 +8,8 @@ import type { Action, EditorState, MouseTool } from '../state/reducer';
 
 // The shape tools use the drawn icons (see ShapeIcons.tsx); the rest stay text glyphs, none of
 // which is confusable with another.
-const TOOLS: Array<[MouseTool, ReactNode, string, string]> = [
+type ToolDef = [MouseTool, ReactNode, string, string];
+const TOOLS: ToolDef[] = [
   ['select', '⬚', 'Select', '選択・移動。空白をドラッグで範囲選択、クリックで図形を追加'],
   ['hand', <HandIcon />, 'Hand', 'ドラッグで画面を動かす。選択中の図形はそのまま動かせる(どのツールでもホイール・Space+ドラッグで動く)'],
   ['sketch', '✏', 'Auto', '手描きで図形を自動判定(丸→楕円、角→四角、三角→三角形)'],
@@ -21,6 +22,20 @@ const TOOLS: Array<[MouseTool, ReactNode, string, string]> = [
   ['arrow', '→', 'Arrow', '図形から図形へドラッグで矢印 (a)'],
   ['text', 'T', 'Text', 'クリックでテキスト (t)'],
 ];
+
+/** The bar's tool slots, left to right. Tools that do much the same job share one slot, which
+ * shows the one used last. */
+const TOOL_SLOTS: MouseTool[][] = [
+  ['select'],
+  ['hand'],
+  ['sketch', 'pen'],
+  ['rect', 'ellipse', 'diamond', 'triangle', 'frame'],
+  ['arrow'],
+  ['text'],
+];
+
+const toolDef = (tool: MouseTool) => TOOLS.find(([t]) => t === tool)!;
+const toolTitle = ([tool, , name, desc]: ToolDef) => `${name} (${TOOL_KEYS[tool].join(' / ')}) — ${desc}`;
 
 function HandIcon() {
   return (
@@ -87,6 +102,84 @@ function useCloseOnOutside(ref: React.RefObject<HTMLElement | null>, onClose: ()
   }, [ref, onClose]);
 }
 
+/** A button with a menu under it. The outside-click ref covers the button too, so that pressing
+ * it again closes the menu rather than closing and reopening it. */
+function Dropdown({
+  label,
+  title,
+  className,
+  menuClass = '',
+  before,
+  children,
+}: {
+  label: ReactNode;
+  title: string;
+  className?: string;
+  menuClass?: string;
+  /** Sits left of the button, under the same anchor. */
+  before?: ReactNode;
+  /** Gets a wrapper that closes the menu and then runs the item's action. */
+  children: (run: (fn: () => void) => () => void) => ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLSpanElement>(null);
+  const close = useCallback(() => setOpen(false), []);
+  useCloseOnOutside(ref, close);
+  const run = (fn: () => void) => () => {
+    close();
+    fn();
+  };
+  return (
+    <span className="menu-anchor" ref={ref}>
+      {before}
+      <button className={className} onClick={() => setOpen((v) => !v)} title={title} aria-label={title} aria-expanded={open}>
+        {label}
+      </button>
+      {open && <div className={`context-menu file-menu ${menuClass}`}>{children(run)}</div>}
+    </span>
+  );
+}
+
+/** One slot of the bar: a tool, or several behind a ▾ (see {@link TOOL_SLOTS}). */
+function ToolSlot({ tools, current, onPick }: { tools: MouseTool[]; current: MouseTool; onPick: (tool: MouseTool) => void }) {
+  const [last, setLast] = useState(tools[0]);
+  const active = tools.includes(current);
+  // Followed here rather than in the click handler, since keys change the tool as well.
+  if (active && last !== current) setLast(current);
+  const shown = toolDef(active ? current : last);
+  const button = (
+    <button
+      className={`icon-btn${active ? ' active' : ''}`}
+      onClick={() => onPick(shown[0])}
+      title={toolTitle(shown)}
+    >
+      {shown[1]}
+    </button>
+  );
+  if (tools.length === 1) return button;
+  return (
+    <Dropdown
+      before={button}
+      label="▾"
+      className="tool-more"
+      title={`ほかのツール: ${tools.map((t) => toolDef(t)[2]).join('・')}`}
+    >
+      {(run) =>
+        tools.map((t) => {
+          const def = toolDef(t);
+          return (
+            <button key={t} className={`menu-row${t === current ? ' active' : ''}`} onClick={run(() => onPick(t))} title={def[3]}>
+              <span className="menu-icon">{def[1]}</span>
+              {def[2]}
+              <span className="menu-key">{TOOL_KEYS[t].join(' / ')}</span>
+            </button>
+          );
+        })
+      }
+    </Dropdown>
+  );
+}
+
 /** "File ▾" dropdown: new/open/save/export actions plus recent-files history.
  * Recent files only ever has entries when `isDesktop` (see RecentFile in App.tsx) - a
  * path-backed history makes no sense against a browser's file-input picker, which can't
@@ -103,7 +196,7 @@ function FileMenu({
   onOpenRecent,
   onRemoveRecent,
   canOpenFiles,
-  onClose,
+  run,
 }: {
   onNew: () => void;
   onOpen: () => void;
@@ -118,18 +211,10 @@ function FileMenu({
   /** False when the host owns the open file (see hostOwnsDoc in App.tsx): choosing which
    * file is open is then the host's job, so New/Open/recent are hidden rather than dead. */
   canOpenFiles: boolean;
-  onClose: () => void;
+  run: (fn: () => void) => () => void;
 }) {
-  const ref = useRef<HTMLDivElement>(null);
-  useCloseOnOutside(ref, onClose);
-
-  const run = (fn: () => void) => () => {
-    onClose();
-    fn();
-  };
-
   return (
-    <div ref={ref} className="context-menu file-menu">
+    <>
       {canOpenFiles && (
         <>
           <button onClick={run(onNew)} title=":new — 新規作成">New</button>
@@ -171,7 +256,7 @@ function FileMenu({
       <button onClick={run(onShare)} title=":share — 共有URLをクリップボードにコピー">
         Share
       </button>
-    </div>
+    </>
   );
 }
 
@@ -229,16 +314,16 @@ export function Toolbar({
   collab: { roomId: string; locked: boolean; peers: number } | null;
   onToggleCollab: () => void;
 }) {
-  const setVim = (on: boolean) => dispatch({ type: 'SET_VIM', on });
-  const [showFileMenu, setShowFileMenu] = useState(false);
+  const collabTitle = collab
+    ? `共同編集中 (room: ${collab.roomId}, 他${collab.peers}人, ${
+        collab.locked ? 'パスワードあり' : 'パスワードなし'
+      }) — クリックで終了 (/collab off)`
+    : '共同編集を開始 — パスワードあり/なしを選んでP2Pルームを作り、URLをコピーする (/collab)';
   return (
     <div className="toolbar">
       <span className="brand">Pochi</span>
-      <span className="menu-anchor">
-        <button onClick={() => setShowFileMenu((v) => !v)} title="File — 新規作成・開く・保存・書き出し・共有">
-          File ▾
-        </button>
-        {showFileMenu && (
+      <Dropdown label="File ▾" title="File — 新規作成・開く・保存・書き出し・コピー・共有">
+        {(run) => (
           <FileMenu
             onNew={onNew}
             onOpen={onOpen}
@@ -251,39 +336,19 @@ export function Toolbar({
             onOpenRecent={onOpenRecent}
             onRemoveRecent={onRemoveRecent}
             canOpenFiles={canOpenFiles}
-            onClose={() => setShowFileMenu(false)}
+            run={run}
           />
         )}
-      </span>
+      </Dropdown>
       <span className="sep" />
-      {TOOLS.map(([tool, icon, name, desc]) => (
-        <Fragment key={tool}>
-        {tool === 'rect' && <span className="sep" />}
-        <button
-          className={`icon-btn${state.tool === tool ? ' active' : ''}`}
-          onClick={() => dispatch({ type: 'SET_TOOL', tool })}
-          title={`${name} (${TOOL_KEYS[tool].join(' / ')}) — ${desc}`}
-        >
-          {icon}
-        </button>
-        </Fragment>
+      {TOOL_SLOTS.map((tools) => (
+        <ToolSlot
+          key={tools[0]}
+          tools={tools}
+          current={state.tool}
+          onPick={(tool) => dispatch({ type: 'SET_TOOL', tool })}
+        />
       ))}
-      <button
-        className="icon-btn"
-        onClick={onImportImage}
-        title="画像を追加 — ファイルを選んで配置"
-        aria-label="画像を追加"
-      >
-        <ImageAddIcon />
-      </button>
-      <button
-        className={`icon-btn${textBarOpen ? ' active' : ''}`}
-        onClick={onToggleTextBar}
-        title="文字で描く — 画面の下に入力欄を出す。「受付 -> 審査」、箇条書き、Mermaid、/ でコマンド (Ctrl+K)"
-        aria-label="文字で描く"
-      >
-        <TextBarIcon />
-      </button>
       <span className="sep" />
       <button className="icon-btn" onClick={() => dispatch({ type: 'UNDO' })} title="Undo (Ctrl+Z)">
         ↶
@@ -291,23 +356,13 @@ export function Toolbar({
       <button className="icon-btn" onClick={() => dispatch({ type: 'REDO' })} title="Redo (Ctrl+R / Ctrl+Y)">
         ↷
       </button>
-      <span className="sep" />
-      <button
-        className="icon-btn"
-        onClick={() => dispatch({ type: 'FIT', ...viewport() })}
-        title="Fit — 全体を画面に収める"
-      >
-        ⤢
-      </button>
-      <button
-        className="icon-btn"
-        onClick={() => dispatch({ type: 'TIDY' })}
-        title="自動整形 — 矢印の向きに沿って並べ直す。選択範囲だけ、未選択なら全体 (/tidy)"
-        aria-label="自動整形"
-      >
-        <TidyIcon />
-      </button>
-      <span className="sep" />
+      <span className="spacer" />
+      {/* Only while a room is open: that others are in the drawing has to stay in sight. */}
+      {collab && (
+        <button className="collab-on" onClick={onToggleCollab} title={collabTitle}>
+          {`👥${collab.locked ? '🔒' : ''} ${collab.peers + 1}`}
+        </button>
+      )}
       <button
         className="png-copy-btn"
         onClick={onCopyPng}
@@ -325,30 +380,60 @@ export function Toolbar({
       >
         ▶
       </button>
-      <span className="spacer" />
-      <button
-        className={collab ? 'collab-on' : ''}
-        onClick={onToggleCollab}
-        title={
-          collab
-            ? `共同編集中 (room: ${collab.roomId}, 他${collab.peers}人, ${
-                collab.locked ? 'パスワードあり' : 'パスワードなし'
-              }) — クリックで終了 (/collab off)`
-            : '共同編集を開始 — パスワードあり/なしを選んでP2Pルームを作り、URLをコピーする (/collab)'
-        }
-      >
-        {collab ? `👥${collab.locked ? '🔒' : ''} ${collab.peers + 1}` : '👥'}
-      </button>
-      <button className="icon-btn" onClick={onToggleTheme} title="画面と書き出しのテーマを切替 (/theme)。書き出しのみ変えるなら /svg dark / /png light">
-        {theme === 'dark' ? '🌙' : '☀'}
-      </button>
-      <button
-        className={state.vim ? 'vim-on' : ''}
-        onClick={() => setVim(!state.vim)}
-        title={`文字を編集するときにVimのキーを使う: ${state.vim ? 'ON' : 'OFF'} (/vim on・/vim off)。図形の操作は変わらない`}
-      >
-        Vim
-      </button>
+      <Dropdown label="⋯" title="その他" className="icon-btn" menuClass="align-right">
+        {(run) => (
+          <>
+            <button className="menu-row" onClick={run(onImportImage)} title="ファイルを選んで配置。貼り付けでも置ける">
+              <span className="menu-icon"><ImageAddIcon /></span>
+              画像を追加
+            </button>
+            <button
+              className={`menu-row${textBarOpen ? ' active' : ''}`}
+              onClick={run(onToggleTextBar)}
+              title="画面の下に入力欄を出す。「受付 -> 審査」、箇条書き、Mermaid、/ でコマンド"
+            >
+              <span className="menu-icon"><TextBarIcon /></span>
+              文字で描く
+              <span className="menu-key">Ctrl+K</span>
+            </button>
+            <button
+              className="menu-row"
+              onClick={run(() => dispatch({ type: 'TIDY' }))}
+              title="矢印の向きに沿って並べ直す。選択範囲だけ、未選択なら全体 (/tidy)"
+            >
+              <span className="menu-icon"><TidyIcon /></span>
+              自動整形
+            </button>
+            <button className="menu-row" onClick={run(() => dispatch({ type: 'FIT', ...viewport() }))} title="/fit">
+              <span className="menu-icon">⤢</span>
+              全体を画面に収める
+            </button>
+            <div className="context-sep" />
+            {!collab && (
+              <button className="menu-row" onClick={run(onToggleCollab)} title={collabTitle}>
+                <span className="menu-icon">👥</span>
+                共同編集を始める
+              </button>
+            )}
+            <button
+              className="menu-row"
+              onClick={run(onToggleTheme)}
+              title="画面と書き出しのテーマを切替 (/theme)。書き出しのみ変えるなら /svg dark / /png light"
+            >
+              <span className="menu-icon">{theme === 'dark' ? '☀' : '🌙'}</span>
+              {theme === 'dark' ? 'ライトテーマにする' : 'ダークテーマにする'}
+            </button>
+            <button
+              className="menu-row"
+              onClick={run(() => dispatch({ type: 'SET_VIM', on: !state.vim }))}
+              title="文字を編集するときにVimのキーを使う (/vim on・/vim off)。図形の操作は変わらない"
+            >
+              <span className="menu-icon">{state.vim ? '✓' : ''}</span>
+              文字編集でVimのキーを使う
+            </button>
+          </>
+        )}
+      </Dropdown>
       <button className="icon-btn" onClick={() => dispatch({ type: 'TOGGLE_HELP' })} title="Help (?)">
         ?
       </button>
