@@ -2426,6 +2426,19 @@ describe('ADD_DIAGRAM', () => {
     const small = reduce(st, { type: 'REVEAL_SELECTION', screenW: 200, screenH: 200 });
     expect(small.view.scale).toBeLessThan(1);
   });
+
+  it('REVEAL_SELECTION slides only as far as it takes, rather than centring', () => {
+    const box = { id: 'a', kind: 'rect' as const, x: 1000, y: 200, w: 160, h: 64, label: '' };
+    const st = { ...initialState({ shapes: [box], connectors: [] }, false), selectedIds: ['a'] };
+    const right = reduce(st, { type: 'REVEAL_SELECTION', screenW: 1000, screenH: 700 }).view;
+    expect(right).toMatchObject({ scale: 1, y: 0 });
+    const margin = 1000 - (1160 + right.x);
+    expect(margin).toBeGreaterThan(0);
+    expect(margin).toBeLessThan(100);
+    const past = { ...st, view: { x: -1100, y: 0, scale: 1 } };
+    const left = reduce(past, { type: 'REVEAL_SELECTION', screenW: 1000, screenH: 700 }).view;
+    expect(left).toEqual({ scale: 1, x: margin - 1000, y: 0 });
+  });
 });
 
 describe('writing in and growing the selected shape by letter', () => {

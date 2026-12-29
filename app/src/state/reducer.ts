@@ -333,10 +333,10 @@ export type Action =
   | { type: 'ZOOM'; factor: number; center: Pt }
   | { type: 'RESET_ZOOM'; center: Pt }
   | { type: 'FIT'; screenW: number; screenH: number }
-  /** Brings the selection into sight, zooming out if it's too big; leaves the view if it's there. */
+  /** Slides the view just far enough to show the whole selection, zooming out if it's too big. */
   | { type: 'REVEAL_SELECTION'; screenW: number; screenH: number }
-  /** Centres on the cursor, unless it's in sight already; `always` does it regardless. */
-  | { type: 'CENTER'; screenW: number; screenH: number; always?: boolean }
+  /** Centres on the cursor. */
+  | { type: 'CENTER'; screenW: number; screenH: number }
   | { type: 'UNDO' }
   | { type: 'REDO' }
   | { type: 'NEW' }
@@ -1990,29 +1990,19 @@ function reduceCore(state: EditorState, action: Action): EditorState {
       if (!b) return state;
       const m = GRID * 2;
       const { x, y, scale } = state.view;
-      const left = b.x * scale + x;
-      const top = b.y * scale + y;
-      const fits =
-        left >= m && top >= m && left + b.w * scale <= action.screenW - m && top + b.h * scale <= action.screenH - m;
-      if (fits) return state;
       const s = Math.max(0.2, Math.min(scale, (action.screenW - m * 2) / Math.max(b.w, 1), (action.screenH - m * 2) / Math.max(b.h, 1)));
-      return {
-        ...state,
-        view: {
-          scale: s,
-          x: action.screenW / 2 - (b.x + b.w / 2) * s,
-          y: action.screenH / 2 - (b.y + b.h / 2) * s,
-        },
+      // Only as far as it takes: centring would make the canvas lurch under the user.
+      const slide = (offset: number, pos: number, size: number, screen: number) => {
+        const zoomed = offset + (screen / 2 - offset) * (1 - s / scale); // about the middle of the screen
+        const near = pos * s + zoomed;
+        const far = near + size * s;
+        return near < m ? zoomed + m - near : far > screen - m ? zoomed + screen - m - far : zoomed;
       };
+      const view = { scale: s, x: slide(x, b.x, b.w, action.screenW), y: slide(y, b.y, b.h, action.screenH) };
+      return s === scale && view.x === x && view.y === y ? state : { ...state, view };
     }
 
     case 'CENTER': {
-      // Not when it's in sight: centring on every hop would make the canvas lurch under the user
-      // each time they step between two neighbouring shapes.
-      const m = GRID * 4; // breathing room, so a landing right at the edge still re-centers
-      const x = state.cursor.x * state.view.scale + state.view.x;
-      const y = state.cursor.y * state.view.scale + state.view.y;
-      if (!action.always && x >= m && x <= action.screenW - m && y >= m && y <= action.screenH - m) return state;
       return {
         ...state,
         view: {

@@ -1571,7 +1571,7 @@ export default function App() {
         e.preventDefault();
         const v = visibleRect();
         dispatch({ type: 'STEP_SIDE', side: step, middle: { x: v.x + v.w / 2, y: v.y + v.h / 2 } });
-        dispatch({ type: 'CENTER', ...viewport() });
+        dispatch({ type: 'REVEAL_SELECTION', ...viewport() });
         return;
       }
       const arrow = ARROW_SIDE[e.key];
@@ -1603,7 +1603,7 @@ export default function App() {
       }
       if (e.key === 'z' && s.mode === 'normal') {
         e.preventDefault();
-        dispatch({ type: 'CENTER', ...viewport(), always: true });
+        dispatch({ type: 'CENTER', ...viewport() });
         return;
       }
       // On through the shapes. Tab only from a selection, and not from a button or field:
