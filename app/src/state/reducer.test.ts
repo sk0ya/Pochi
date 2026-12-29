@@ -2455,44 +2455,32 @@ describe('writing in and growing the selected shape by letter', () => {
     expect(s.editingId).toBe(added.id);
   });
 
-  it('I and A edit the one before or after if an arrow leads there', () => {
-    const far = { ...box, id: 'far', x: 2000 };
-    const link = (id: string, from: string, to: string, arrowDirection?: 'start') => ({
-      id, from: { shapeId: from, x: 0, y: 0 }, to: { shapeId: to, x: 0, y: 0 }, label: '', arrowDirection,
-    });
-    const on = (key: string, id: string, connectors: ReturnType<typeof link>[]) =>
-      reduce(
-        { ...initialState({ shapes: [box, other, far], connectors }, false), selectedIds: [id] },
-        { type: 'KEY', key, ctrl: false, shift: false },
-      );
-    const chain = [link('1', 'a', 'far'), link('2', 'a', 'b'), link('3', 'a', 'a')];
-    expect(on('A', 'a', chain).editingId).toBe('b');
-    expect(on('I', 'far', chain).editingId).toBe('a');
-    expect(on('A', 'a', chain).doc.shapes).toHaveLength(3);
-    // Drawn the other way round, with its head at the start.
-    expect(on('A', 'b', [link('1', 'a', 'b', 'start')]).editingId).toBe('a');
-    expect(on('I', 'a', chain).doc.shapes).toHaveLength(4);
-  });
-
-  it('o and O edit what is joined below or above, and add there otherwise', () => {
-    const below = { ...box, id: 'below', y: 560 };
-    const right = { ...box, id: 'right', x: 640 };
+  it('edits the nearest shape joined on that side, and adds one there otherwise', () => {
+    const at = (id: string, x: number, y: number) => ({ ...box, id, x, y });
+    const shapes = [box, at('left', 160, 400), at('right', 640, 400), at('far', 1600, 400), at('up', 400, 260), at('down', 400, 560)];
     const link = (from: string, to: string) => ({
       id: from + to, from: { shapeId: from, x: 0, y: 0 }, to: { shapeId: to, x: 0, y: 0 }, label: '',
     });
     const on = (key: string, id: string, connectors: ReturnType<typeof link>[]) =>
       reduce(
-        { ...initialState({ shapes: [box, below, right], connectors }, false), selectedIds: [id] },
+        { ...initialState({ shapes, connectors }, false), selectedIds: [id] },
         { type: 'KEY', key, ctrl: false, shift: false },
       );
-    // Whichever way the arrow points.
-    for (const joined of [link('a', 'below'), link('below', 'a')]) {
-      expect(on('o', 'a', [joined]).editingId).toBe('below');
-      expect(on('O', 'below', [joined]).editingId).toBe('a');
+    const sides = [['I', 'left'], ['A', 'right'], ['o', 'down'], ['O', 'up']];
+    for (const [key, there] of sides) {
+      // Whichever way the arrow points.
+      for (const joined of [link('a', there), link(there, 'a')]) {
+        const s = on(key, 'a', [link('a', 'far'), link('a', 'a'), joined]);
+        expect(s.editingId).toBe(there);
+        expect(s.doc.shapes).toHaveLength(shapes.length);
+        // The other keys have nothing on their sides.
+        for (const [other] of sides) if (other !== key) expect(on(other, 'a', [joined]).doc.shapes).toHaveLength(shapes.length + 1);
+      }
+      // There, but not joined.
+      expect(on(key, 'a', []).doc.shapes).toHaveLength(shapes.length + 1);
     }
-    // One beside it, or below but not joined, is no answer.
-    expect(on('o', 'a', [link('a', 'right')]).doc.shapes).toHaveLength(4);
-    expect(on('o', 'a', []).doc.shapes).toHaveLength(4);
+    // Going down and then I doesn't lead back up.
+    expect(on('I', 'down', [link('a', 'down')]).doc.shapes).toHaveLength(shapes.length + 1);
   });
 
   it('leaves a and o to the tools with none or several selected', () => {

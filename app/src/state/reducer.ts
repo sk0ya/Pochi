@@ -109,17 +109,10 @@ export const TOOL_KEYS: Record<MouseTool, string[]> = {
  * text: `i` the start, `a` the end. */
 export const EDIT_KEYS: Record<string, string | undefined> = { i: 'I', a: 'GA' };
 
-/** Keys that go on from the selected shape to the one next to it: it's edited if an arrow joins
- * the two (see linkedShape), and otherwise grown on `side`. `I` and `A`, the capitals of the keys
- * that write in the shape itself, mean the one before and after along the arrows, wherever that
- * is; `o` and `O`, as in vim, the one below and above. */
-export const GROW_KEYS: Record<string, { side: LoopSide; to: LinkedAs } | undefined> = {
-  I: { side: 'left', to: 'before' },
-  A: { side: 'right', to: 'after' },
-  o: { side: 'bottom', to: 'below' },
-  O: { side: 'top', to: 'above' },
-};
-type LinkedAs = 'before' | 'after' | 'below' | 'above';
+/** Keys that go on from the selected shape to the one on that side: it's edited if an arrow joins
+ * the two (see linkedShape), and otherwise grown there. `I` and `A` are the capitals of the keys
+ * that write in the shape itself, before and after it; `o` and `O` are as in vim. */
+export const GROW_KEYS: Record<string, LoopSide | undefined> = { I: 'left', A: 'right', o: 'bottom', O: 'top' };
 
 /** The tool a keypress selects, if any (see {@link TOOL_KEYS}). */
 export function toolForKey(key: string): MouseTool | undefined {
@@ -749,25 +742,18 @@ function insertShapeAt(state: EditorState, kind: DrawKind, p: Pt, link?: string)
  * wiring up each box. It copies the look and size but not the text. If the spot is taken (a
  * second branch off the same side), the new shape slides along that side to the first free one.
  */
-/** The shape an arrow comes to `id` from ('before') or goes to ('after'), or that is joined to it
- * either way and lies below or above; the nearest of several. */
-function linkedShape(doc: Doc, id: string, to: LinkedAs): Shape | undefined {
+/** The shape on that side of `id` that an arrow joins to it, whichever way it points; the nearest
+ * of several. */
+function linkedShape(doc: Doc, id: string, side: LoopSide): Shape | undefined {
   const src = findShape(doc, id);
   if (!src) return undefined;
   const at = centerOf(src);
   const away = (s: Shape) => Math.hypot(centerOf(s).x - at.x, centerOf(s).y - at.y);
   return doc.connectors
-    .flatMap((c) => {
-      const [tail, head] = c.arrowDirection === 'start' ? [c.to, c.from] : [c.from, c.to];
-      const ends = to === 'after' ? [[tail, head]] : to === 'before' ? [[head, tail]] : [[tail, head], [head, tail]];
-      return ends.flatMap(([here, there]) => {
-        const s = here.shapeId === id && there.shapeId && there.shapeId !== id ? findShape(doc, there.shapeId) : undefined;
-        return s ? [s] : [];
-      });
-    })
-    .filter((s) => {
-      if (to === 'before' || to === 'after') return true;
-      return nearestSide(src, centerOf(s)) === (to === 'below' ? 'bottom' : 'top');
+    .flatMap(({ from, to }) => {
+      const other = from.shapeId === id ? to.shapeId : to.shapeId === id ? from.shapeId : undefined;
+      const s = other && other !== id ? findShape(doc, other) : undefined;
+      return s && nearestSide(src, centerOf(s)) === side ? [s] : [];
     })
     .sort((a, b) => away(a) - away(b))[0];
 }
@@ -1334,12 +1320,12 @@ function handleKey(state: EditorState, key: string, ctrl: boolean, shift: boolea
   if (key === 'y') return reduceCore(state, { type: 'COPY' });
   if (key === '?') return { ...state, showHelp: !state.showHelp };
   // Before the tools: with a shape selected `a` writes in it and `o` goes on from it.
-  const grow = GROW_KEYS[key];
-  const from = grow && currentShape(state);
+  const side = GROW_KEYS[key];
+  const from = side && currentShape(state);
   if (from) {
-    const there = linkedShape(state.doc, from.id, grow.to);
+    const there = linkedShape(state.doc, from.id, side);
     if (there) return startEdit(state, there.id, EDIT_KEYS.a);
-    return reduceCore(state, { type: 'GROW_SIDE', side: grow.side, before: grow.to === 'before' || grow.to === 'above' });
+    return reduceCore(state, { type: 'GROW_SIDE', side, before: side === 'left' || side === 'top' });
   }
   const editKeys = key === 'F2' || key === 'Enter' ? '' : EDIT_KEYS[key];
   if (editKeys !== undefined && state.selectedIds.length === 1) return startEdit(state, state.selectedIds[0], editKeys);
