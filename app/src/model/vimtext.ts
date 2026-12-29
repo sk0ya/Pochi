@@ -87,6 +87,23 @@ export function vimInput(s: VimText, text: string, cursor: number): VimText {
   return s.mode === 'insert' ? { ...s, text, cursor } : s;
 }
 
+/** What the mouse selected in the textarea outside INSERT: a click moves the cursor, a drag (or a
+ * double click) starts VISUAL. Half a command is dropped. `backward` as in `selectionDirection`.
+ *
+ * Only for selections the user made. The block cursor is a selection too, and reporting that one
+ * back changes nothing. Collapse it on mousedown, though: the browser takes a press on selected
+ * text for the start of dragging that text. In INSERT the caret goes through `vimInput`. */
+export function vimSelect(s: VimText, start: number, end: number, backward = false): VimText {
+  if (s.mode === 'insert') return s;
+  const shown = vimSelection(s);
+  if (start === shown.start && end === shown.end) return s;
+  const moved = { ...s, pending: '', goal: null };
+  if (start === end) return { ...moved, mode: 'normal', cursor: clamp(s.text, start) };
+  const first = floor(s.text, start);
+  const last = prev(s.text, end);
+  return { ...moved, mode: 'visual', anchor: backward ? last : first, cursor: backward ? first : last };
+}
+
 /** The range to select in the textarea. In NORMAL that's the character under the cursor, which
  * makes a block cursor of it; empty where there is no character (a blank line). */
 export function vimSelection(s: VimText): { start: number; end: number } {

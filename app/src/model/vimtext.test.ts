@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createVim, vimInput, vimKey, vimSelection } from './vimtext';
+import { createVim, vimInput, vimKey, vimSelect, vimSelection } from './vimtext';
 import type { VimKey, VimText } from './vimtext';
 
 /** `|` marks the cursor: the character after it in NORMAL, the gap in INSERT. */
@@ -206,6 +206,37 @@ describe('visual', () => {
 
   it('swaps what it pastes over with the register', () => {
     expect(press(at('|a b'), 'ylwvp').register).toEqual({ text: 'b', linewise: false });
+  });
+});
+
+describe('mouse', () => {
+  it('a click moves the cursor the next key starts from', () => {
+    expect(show(press(vimSelect(at('|abc\ndef'), 5, 5), 'x'))).toBe('abc\nd|f');
+    expect(show(vimSelect(at('|abc\ndef'), 3, 3))).toBe('ab|c\ndef');
+    expect(show(vimSelect(at('|a\n\nb'), 2, 2))).toBe('a\n|\nb');
+    expect(show(vimSelect(at('|a😀'), 3, 3))).toBe('a|😀');
+  });
+
+  it('a click ends a selection and drops half a command and the kept column', () => {
+    const s = vimSelect(press(at('|abc'), 'vl'), 2, 2);
+    expect([s.mode, s.cursor]).toEqual(['normal', 2]);
+    expect(show(press(vimSelect(press(at('|abc def'), 'd'), 4, 4), 'w'))).toBe('abc de|f');
+    expect(show(press(vimSelect(press(at('|abc\nabc'), '$'), 1, 1), 'j'))).toBe('abc\na|bc');
+  });
+
+  it('a drag selects exactly what it covered, extending from the end it stopped at', () => {
+    const s = vimSelect(at('|abcdef'), 1, 4);
+    expect([s.mode, vimSelection(s)]).toEqual(['visual', { start: 1, end: 4 }]);
+    expect(vimSelection(press(s, 'l'))).toEqual({ start: 1, end: 5 });
+    expect(vimSelection(press(vimSelect(at('|abcdef'), 1, 4, true), 'h'))).toEqual({ start: 0, end: 4 });
+    expect(show(press(vimSelect(at('|a😀b'), 1, 3), 'd'))).toBe('a|b');
+  });
+
+  it('changes nothing for the block cursor itself, or in INSERT', () => {
+    const s = at('a|bc');
+    expect(vimSelect(s, 1, 2)).toBe(s);
+    const typing = createVim('abc');
+    expect(vimSelect(typing, 0, 0)).toBe(typing);
   });
 });
 
