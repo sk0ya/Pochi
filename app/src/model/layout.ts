@@ -1,5 +1,6 @@
 import {
   bboxOf,
+  connectorEnds,
   findShape,
   frameContainedIds,
   frameOwners,
@@ -479,35 +480,75 @@ export function spotBeside(doc: Doc, src: Shape, side: LoopSide, w: number, h: n
   return at;
 }
 
-/** The shape next to `from` on `side`: the nearest one that way, one straight across counting as
- * nearer than one off to the side. `skip` are the shapes `from` stands for. A frame counts only
- * while it's empty — otherwise it's what's in it that's next. */
-export function neighbour(
-  doc: Doc,
-  from: { x: number; y: number; w: number; h: number },
-  side: LoopSide,
-  skip: string[],
-): Shape | undefined {
+/** Something Alt+hjkl can land on: a shape, a line drawn on its own, or a whole group of them. */
+export interface Stop {
+  ids: string[];
+  /** What it's measured by, a group's lines included: a stamp of a person is mostly lines. */
+  box: { x: number; y: number; w: number; h: number };
+}
+
+/** Every stop in `doc`. The group being worked in (`entered`) is taken apart into its members. A
+ * line attached to a shape isn't one, being how two stops are joined; nor is a frame with
+ * something in it, where it's what's in it that's next. */
+export function stopsOf(doc: Doc, entered?: string | null): Stop[] {
+  const filled = new Set(frameOwners(doc).values());
+  const units = new Map<string, { shapes: Shape[]; connectors: Connector[] }>();
+  const unit = (item: Shape | Connector) => {
+    const key = item.groupId && item.groupId !== entered ? `group ${item.groupId}` : item.id;
+    if (!units.has(key)) units.set(key, { shapes: [], connectors: [] });
+    return units.get(key)!;
+  };
+  for (const s of doc.shapes) unit(s).shapes.push(s);
+  for (const c of doc.connectors) {
+    const grouped = c.groupId && c.groupId !== entered;
+    if (grouped || (!c.from.shapeId && !c.to.shapeId)) unit(c).connectors.push(c);
+  }
+  return [...units.values()].flatMap(({ shapes, connectors }) => {
+    if (shapes.length === 1 && filled.has(shapes[0].id)) return [];
+    const box = unitBox(doc, shapes, connectors);
+    return [{ ids: [...shapes, ...connectors].map((i) => i.id), box }];
+  });
+}
+
+function unitBox(doc: Doc, shapes: Shape[], connectors: Connector[]): Stop['box'] {
+  const pts = [
+    ...shapes.flatMap((s) => [{ x: s.x, y: s.y }, { x: s.x + s.w, y: s.y + s.h }]),
+    ...connectors.flatMap((c) => [...connectorEnds(doc, c), ...(c.waypoints ?? [])]),
+  ];
+  const x = Math.min(...pts.map((p) => p.x));
+  const y = Math.min(...pts.map((p) => p.y));
+  return { x, y, w: Math.max(...pts.map((p) => p.x)) - x, h: Math.max(...pts.map((p) => p.y)) - y };
+}
+
+/** The one of `stops` next to `from` on `side`: the nearest that way, one straight across
+ * counting as nearer than one off to the side. */
+export function neighbour(stops: Stop[], from: Stop['box'], side: LoopSide): Stop | undefined {
   const across = side === 'left' || side === 'right';
   const sign = side === 'left' || side === 'top' ? -1 : 1;
-  const filled = new Set(frameOwners(doc).values());
   const o = centre(from);
-  let best: Shape | undefined;
+  let best: Stop | undefined;
   let bestScore = Infinity;
-  for (const s of doc.shapes) {
-    if (skip.includes(s.id) || (s.kind === 'frame' && filled.has(s.id))) continue;
+  for (const stop of stops) {
+    const s = stop.box;
     const c = centre(s);
-    const along = sign * (across ? c.x - o.x : c.y - o.y);
+    let along = sign * (across ? c.x - o.x : c.y - o.y);
     const aside = Math.abs(across ? c.y - o.y : c.x - o.x);
+    // Centred on each other, as an icon in a box, neither is any way from the other: down goes
+    // into the smaller, up back out.
+    if (!across && !along && !aside && sign * (from.w * from.h - s.w * s.h) > 0) along = 1;
     if (along <= 0) continue;
     // Room between the two, seen along and across the way we're going.
     const gapAlong = Math.max(0, along - (across ? from.w + s.w : from.h + s.h) / 2);
     const gapAside = Math.max(0, aside - (across ? from.h + s.h : from.w + s.w) / 2);
-    // More sideways than ahead, clear of this one that way: that's another direction's neighbour.
-    if (gapAside > 0 && aside > along * 2) continue;
-    const score = gapAlong + gapAside * 2 + aside * 0.2 + along * 0.01;
+    let score = gapAlong + gapAside * 2 + aside * 0.2 + along * 0.01;
+    // More sideways than ahead, clear of this one that way: another direction's neighbour, and
+    // this one's only if there's nothing better and it does lie beyond our edge.
+    if (gapAside > 0 && aside > along * 2) {
+      if (along <= (across ? from.w : from.h) / 2) continue;
+      score += 1e6;
+    }
     if (score < bestScore) {
-      best = s;
+      best = stop;
       bestScore = score;
     }
   }

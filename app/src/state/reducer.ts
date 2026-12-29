@@ -50,7 +50,8 @@ import type { AlignEdge, DistributeAxis } from '../model/doc';
 import { buildBoard, findFramework } from '../model/frameworks';
 import { buildDiagram } from '../model/diagramBuild';
 import type { TextGraph } from '../model/diagramText';
-import { neighbour, spotBeside, tidyDoc } from '../model/layout';
+import { neighbour, spotBeside, stopsOf, tidyDoc } from '../model/layout';
+import type { Stop } from '../model/layout';
 import type { FlowDir } from '../model/layout';
 import { findTemplate } from '../model/templates';
 import type { ArrowDirection, Connector, Doc, Endpoint, FontSize, IconAttribution, LoopSide, Pt, Shape, ShapeKind, StrokeWidthLevel, TextAlign, TriangleDirection } from '../model/types';
@@ -927,27 +928,33 @@ function currentShape(state: EditorState): Shape | undefined {
   return id ? findShape(state.doc, id) : undefined;
 }
 
-/** Alt+hjkl: selects the next shape over on `side`. With nothing selected, starts at the one
- * nearest `middle`, the centre of the screen. */
+/** Alt+hjkl: selects the next thing over on `side` (see stopsOf). With nothing selected, starts at
+ * the one nearest `middle`, the centre of the screen. */
 function stepSide(state: EditorState, side: LoopSide, middle: Pt): EditorState {
   const { doc, selectedIds: ids } = state;
-  if (!doc.shapes.length) return { ...state, msg: '図形がありません' };
-  let target: Shape | undefined;
+  const stops = stopsOf(doc, state.enteredGroup);
+  if (!stops.length) return { ...state, msg: '図形がありません' };
+  const mid = ({ box }: Stop) => ({ x: box.x + box.w / 2, y: box.y + box.h / 2 });
+  let target: Stop | undefined;
   if (ids.length) {
-    // An arrow on its own is a place to step from too: where its label goes.
+    // From the one last clicked, if several are selected; else from all of them.
+    const at = currentShape(state)?.id ?? (ids.length === 1 ? ids[0] : undefined);
+    const here = at && stops.find((s) => s.ids.includes(at));
+    // An arrow between shapes is a place to step from too: where its label goes.
     const link = findConnector(doc, ids[0]);
-    const from = currentShape(state) ?? bboxOf(doc, ids) ?? (link && { ...connectorLabelPos(doc, link), w: 0, h: 0 });
-    target = from && neighbour(doc, from, side, ids);
+    const from = here ? here.box : (bboxOf(doc, ids) ?? (link && { ...connectorLabelPos(doc, link), w: 0, h: 0 }));
+    target = from && neighbour(stops.filter((s) => !s.ids.some((id) => ids.includes(id))), from, side);
     if (!target) return { ...state, msg: 'その方向に図形はありません' };
   } else {
-    const far = (s: Shape) => Math.hypot(centerOf(s).x - middle.x, centerOf(s).y - middle.y);
-    target = doc.shapes.reduce((best, s) => (far(s) < far(best) ? s : best));
+    const far = (s: Stop) => Math.hypot(mid(s).x - middle.x, mid(s).y - middle.y);
+    target = stops.reduce((best, s) => (far(s) < far(best) ? s : best));
   }
+  const shape = findShape(doc, target.ids[0]);
   return {
     ...state,
-    selectedIds: unitOf(state, target.id),
-    activeId: target.id,
-    cursor: snapPt(labelCenter(target)),
+    selectedIds: target.ids,
+    activeId: target.ids[0],
+    cursor: snapPt(shape ? labelCenter(shape) : mid(target)),
     count: '',
     msg: '',
   };

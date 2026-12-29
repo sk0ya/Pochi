@@ -2784,6 +2784,45 @@ describe('Alt+hjkl', () => {
     expect(step(plain(doc), 'left').selectedIds).toEqual(['far']);
   });
 
+  it('reaches a stamp by all of it, lines drawn on their own, and what is only diagonally over', () => {
+    const line = (id: string, x1: number, y1: number, x2: number, y2: number, groupId?: string) => ({
+      id, from: { x: x1, y: y1 }, to: { x: x2, y: y2 }, label: '', groupId,
+    });
+    const box = { kind: 'rect' as const, w: 116, h: 116, label: '' };
+    const d: Doc = {
+      shapes: [
+        { id: 'head', kind: 'ellipse', x: 400, y: 400, w: 36, h: 36, label: '', groupId: 'person' },
+        { ...box, id: 'low', x: 600, y: 520 },
+        { ...box, id: 'far', x: 1400, y: 300 },
+      ],
+      connectors: [line('body', 418, 436, 418, 600, 'person'), line('x1', 600, 700, 700, 800, 'x'), line('x2', 700, 700, 600, 800, 'x'), line('own', 0, 500, 100, 500)],
+    };
+    // Level with the legs, nowhere near the head.
+    const person = step(plain(d, ['low']), 'left');
+    expect(person.selectedIds).toEqual(['head', 'body']);
+    expect(step(person, 'left').selectedIds).toEqual(['own']);
+    expect(step(person, 'right').selectedIds).toEqual(['low']);
+    expect(step(plain(d, ['low']), 'bottom').selectedIds).toEqual(['x1', 'x2']);
+    // Up and a long way over, but nothing better lies up from here.
+    const two = { shapes: d.shapes.slice(1), connectors: [] };
+    expect(step(plain(two, ['low']), 'top').selectedIds).toEqual(['far']);
+  });
+
+  it('goes into something centred in a box, and out again', () => {
+    const d: Doc = {
+      shapes: [
+        { id: 'box', kind: 'rect', x: 0, y: 0, w: 200, h: 200, label: '' },
+        { id: 'icon', kind: 'freedraw', x: 60, y: 60, w: 80, h: 80, label: '' },
+        { id: 'next', kind: 'rect', x: 400, y: 0, w: 200, h: 200, label: '' },
+      ],
+      connectors: [],
+    };
+    expect(step(plain(d, ['box']), 'right').selectedIds).toEqual(['next']);
+    const inside = step(plain(d, ['box']), 'bottom');
+    expect(inside.selectedIds).toEqual(['icon']);
+    expect(step(inside, 'top').selectedIds).toEqual(['box']);
+  });
+
   it('selects a group whole', () => {
     const grouped = { ...doc, shapes: doc.shapes.map((s) => (s.id === 'b' || s.id === 'far' ? { ...s, groupId: 'g' } : s)) };
     expect(step(plain(grouped, ['a']), 'right').selectedIds).toEqual(['b', 'far']);
