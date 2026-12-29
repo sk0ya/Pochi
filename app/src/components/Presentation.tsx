@@ -20,7 +20,8 @@ import './presentation.css';
 const VEIL = 0.92;
 /** Past the frame's edge before the veil starts, so its border isn't cut in half. */
 const VEIL_GAP = 1;
-/** How long the controls and the pointer stay after the mouse last moved. */
+/** How long the controls stay after the mouse last moved. The pointer always does: it rests on
+ * what is being talked about. */
 const IDLE_MS = 2200;
 
 const NEXT_KEYS = new Set(['ArrowRight', 'ArrowDown', 'PageDown', 'Enter', 'l', 'j', 'w']);
@@ -133,7 +134,7 @@ function PresentView({
     return () => ro.disconnect();
   }, []);
 
-  /* Controls and pointer show while the mouse moves, and for a moment at the start. */
+  /* Controls show while the mouse moves, and for a moment at the start. */
   const [awake, setAwake] = useState(true);
   const idle = useRef(0);
   const wake = useCallback(() => {

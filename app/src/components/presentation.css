@@ -8,10 +8,6 @@
   user-select: none;
 }
 
-.present.idle {
-  cursor: none;
-}
-
 /* Only ever looked at: every click belongs to the layer itself. */
 .present-picture,
 .present-veil {
@@ -53,7 +49,8 @@
   transition: opacity 0.2s;
 }
 
-.present.idle .present-bar {
+/* Not from under the pointer: a click meant for a button would go to the layer, as "next". */
+.present.idle .present-bar:not(:hover) {
   opacity: 0;
   pointer-events: none;
 }
