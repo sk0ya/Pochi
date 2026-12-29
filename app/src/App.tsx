@@ -38,7 +38,7 @@ import { docToExcalidraw, excalidrawToDoc } from './excalidraw';
 import { isArmedEditor, isTextEntry } from './dom';
 import * as library from './library';
 import type { LibraryEntry, LibraryIndex } from './library';
-import { subsetDoc } from './model/doc';
+import { findShape, subsetDoc } from './model/doc';
 import { encodeImageForStorage, heavyImageShapes, shouldReencodeImage } from './model/image';
 import { exportBackground, exportSvg, exportViewport } from './model/svg';
 import type { ExportTheme } from './model/svg';
@@ -1421,6 +1421,22 @@ export default function App() {
         dispatch({ type: 'SEARCH_OPEN' });
         return;
       }
+      if (e.ctrlKey && e.key === '0') {
+        e.preventDefault();
+        dispatch({ type: 'RESET_ZOOM', center: viewportCenter() });
+        return;
+      }
+      // Arrows move the selection; with none, they move the canvas (vim's own cursor aside).
+      if (!s.vim && s.mode === 'normal' && !s.selectedIds.length && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        const step = e.shiftKey ? 240 : 60;
+        const [dx, dy] =
+          { ArrowLeft: [step, 0], ArrowRight: [-step, 0], ArrowUp: [0, step], ArrowDown: [0, -step] }[e.key] ?? [0, 0];
+        if (dx || dy) {
+          e.preventDefault();
+          dispatch({ type: 'PAN', dx, dy });
+          return;
+        }
+      }
       if (e.key === '+' || e.key === '=' || e.key === '-') {
         e.preventDefault();
         dispatch({ type: 'ZOOM', factor: e.key === '-' ? 1 / 1.2 : 1.2, center: viewportCenter() });
@@ -1455,6 +1471,35 @@ export default function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [save, open, doCopyPng, viewport, viewportCenter]);
+
+  /* Bring what's being written into view: clicking onward with the connect dots, or Tab-ing
+   * through a frame, soon runs past the edge of the screen. Slides just far enough, and only
+   * when a new edit starts, so scrolling away while typing is left alone. */
+  useEffect(() => {
+    const s = stateRef.current;
+    const shape = s.editingId ? findShape(s.doc, s.editingId) : undefined;
+    if (!shape) return;
+    const { screenW, screenH } = viewport();
+    const shift = (pos: number, size: number, screen: number) => {
+      const m = 48;
+      if (size + m * 2 > screen) return 0; // doesn't fit anyway; leave the view where it is
+      return pos < m ? m - pos : pos + size > screen - m ? screen - m - pos - size : 0;
+    };
+    const { x, y, scale } = s.view;
+    const dx = shift(shape.x * scale + x, shape.w * scale, screenW);
+    const dy = shift(shape.y * scale + y, shape.h * scale, screenH);
+    if (!dx && !dy) return;
+    const start = performance.now();
+    let done = 0;
+    let frame = requestAnimationFrame(function step(now) {
+      const t = Math.min(1, Math.max(0, (now - start) / 180));
+      const eased = 1 - (1 - t) ** 3;
+      dispatch({ type: 'PAN', dx: dx * (eased - done), dy: dy * (eased - done) });
+      done = eased;
+      if (t < 1) frame = requestAnimationFrame(step);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [state.editingId, viewport]);
 
   /* paste an image or plain text from the OS clipboard */
   useEffect(() => {

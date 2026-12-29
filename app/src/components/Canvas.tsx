@@ -501,6 +501,19 @@ const CONNECT_DOT_TITLE = 'クリックで隣に図形を追加 / ドラッグ�
 /** Tools that draw one thing wherever the drag starts, on top of a shape or not. */
 const INSERT_TOOLS = new Set<string>(['rect', 'ellipse', 'diamond', 'triangle', 'frame', 'text']);
 
+/** A drag held this close (screen px) to the canvas's edge scrolls it that way, so a shape or an
+ * arrow can be taken somewhere that isn't on screen yet. It takes a moment to kick in: shapes
+ * near the edge get picked up there too, and shouldn't make the canvas bolt. */
+const EDGE_SCROLL_PX = 32;
+const EDGE_SCROLL_DELAY_MS = 250;
+const EDGE_SCROLL_MAX = 14;
+
+/** Signed scroll speed along one axis for a pointer at `p` within `lo`..`hi`. */
+function edgeSpeed(p: number, lo: number, hi: number): number {
+  const into = p < lo + EDGE_SCROLL_PX ? lo + EDGE_SCROLL_PX - p : p > hi - EDGE_SCROLL_PX ? hi - EDGE_SCROLL_PX - p : 0;
+  return Math.max(-1, Math.min(1, into / EDGE_SCROLL_PX)) * EDGE_SCROLL_MAX;
+}
+
 /** How close (screen px) to the straight run a dragged bend snaps back out of existence. */
 const BEND_FLAT_PX = 6;
 
@@ -701,6 +714,8 @@ interface DragState {
   /** A press on an item with Shift/Ctrl: nothing has been told to the reducer yet, because
    * whether this is a toggle, a straight-line move or a copy is only known once it moves. */
   pending?: 'move' | 'copy';
+  /** kind === 'pan' with the right button: a press that never moves is a right-click instead. */
+  right?: boolean;
   /** kind === 'arrowdrag': the shape whose connect dot was pressed. */
   dot?: string;
 }
@@ -767,6 +782,9 @@ export function Canvas({
   // drag logic itself since that runs per-mousemove and can't afford renders.
   const [spaceDown, setSpaceDown] = useState(false);
   const [isPanning, setIsPanning] = useState(false);
+  // A right-button drag moved the canvas, so the `contextmenu` its release fires isn't a request
+  // for the menu.
+  const swallowMenu = useRef(false);
 
   const { doc, view, cursor, mode, vim } = state;
   /** World units per screen pixel — the factor that keeps handles and hit areas a constant
@@ -776,7 +794,8 @@ export function Canvas({
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
       if (isTextEntry(e.target)) return;
-      if (e.key === ' ') {
+      // By `code`: with a Japanese IME on, `key` is only ever "Process".
+      if (e.code === 'Space') {
         space.current = true;
         setSpaceDown(true);
         e.preventDefault();
@@ -794,7 +813,7 @@ export function Canvas({
       }
     };
     const up = (e: KeyboardEvent) => {
-      if (e.key === ' ') {
+      if (e.code === 'Space') {
         space.current = false;
         setSpaceDown(false);
       }
@@ -804,7 +823,11 @@ export function Canvas({
       }
     };
     // Alt+Tab away never delivers the keyup.
-    const blur = () => dispatch({ type: 'SET_FREE', free: false });
+    const blur = () => {
+      space.current = false;
+      setSpaceDown(false);
+      dispatch({ type: 'SET_FREE', free: false });
+    };
     window.addEventListener('keydown', down);
     window.addEventListener('keyup', up);
     window.addEventListener('blur', blur);
@@ -920,8 +943,15 @@ export function Canvas({
     }
     dispatch({ type: 'SET_FREE', free: e.altKey });
     setHoverId(null);
-    // Middle button / space+drag = pan (left drag draws instead).
-    if (e.button === 1 || (e.button === 0 && space.current)) {
+    // Middle button, Space+drag, or the hand tool = pan. So does the right button, but only as
+    // an extra the UI doesn't lead with: some browsers (Edge, Vivaldi, Opera) and extensions
+    // claim right-drags for mouse gestures, and a page can't reliably keep them from it.
+    swallowMenu.current = false;
+    if (e.button === 2) {
+      drag.current = { ...newDrag('pan', e), right: true };
+      return;
+    }
+    if (e.button === 1 || (e.button === 0 && (space.current || state.tool === 'hand'))) {
       e.preventDefault();
       drag.current = newDrag('pan', e);
       setIsPanning(true);
@@ -1083,6 +1113,7 @@ export function Canvas({
       const dx = e.clientX - d.startScreen.x;
       const dy = e.clientY - d.startScreen.y;
       if (!d.moved && Math.hypot(dx, dy) < 4) return;
+      if (!d.moved) setIsPanning(true);
       d.moved = true;
       d.startScreen = { x: e.clientX, y: e.clientY };
       dispatch({ type: 'PAN', dx, dy });
@@ -1311,6 +1342,10 @@ export function Canvas({
           dispatch({ type: 'DRAG_END' });
           return;
         case 'pan':
+          if (d.right) {
+            swallowMenu.current = d.moved;
+            return;
+          }
           if (!d.moved) clickAt(e, hitId(e.target));
           return;
       }
@@ -1333,6 +1368,8 @@ export function Canvas({
 
   const onContextMenu = (e: React.MouseEvent) => {
     e.preventDefault();
+    // On platforms that open the menu on the press, the pan it might have become is off.
+    if (drag.current?.right) drag.current = null;
     if (mode !== 'normal') return;
     dispatch({
       type: 'CONTEXT_MENU_OPEN',
@@ -1347,7 +1384,9 @@ export function Canvas({
       const r = svgRef.current!.getBoundingClientRect();
       dispatch({
         type: 'ZOOM',
-        factor: e.deltaY < 0 ? 1.1 : 1 / 1.1,
+        // A wheel notch zooms by 1.1; a trackpad pinch arrives as many small deltas, each worth
+        // proportionally less, so it follows the fingers instead of leaping.
+        factor: 1.1 ** (-Math.max(-10, Math.min(10, e.deltaY)) / 10),
         center: { x: e.clientX - r.left, y: e.clientY - r.top },
       });
     } else if (e.shiftKey) {
@@ -1384,16 +1423,60 @@ export function Canvas({
       }
       if (!drag.current && !overCanvas(e.target)) return;
       handlers.current.onMouseMove(e);
+      if (drag.current) edgeScroll(e);
+    };
+    // Scrolls for as long as the drag is held at the edge, mouse still or not. Every frame
+    // replays the last move, since the same screen position is a new place on the canvas.
+    let last: DragMoveInfo = { clientX: 0, clientY: 0 };
+    let frame = 0;
+    let since = 0;
+    const speed = () => {
+      const r = svgRef.current!.getBoundingClientRect();
+      return { dx: edgeSpeed(last.clientX, r.left, r.right), dy: edgeSpeed(last.clientY, r.top, r.bottom) };
+    };
+    const tick = (now: number) => {
+      frame = 0;
+      const d = drag.current;
+      const { dx, dy } = speed();
+      if (!d || !d.moved || (!dx && !dy)) {
+        since = 0;
+        return;
+      }
+      since ||= now;
+      if (now - since >= EDGE_SCROLL_DELAY_MS) {
+        // The move is replayed one frame behind the scroll, once the new view has rendered.
+        handlers.current.onMouseMove(last);
+        dispatch({ type: 'PAN', dx, dy });
+      }
+      frame = requestAnimationFrame(tick);
+    };
+    const edgeScroll = (e: MouseEvent) => {
+      last = { clientX: e.clientX, clientY: e.clientY, altKey: e.altKey, shiftKey: e.shiftKey };
+      const kind = drag.current?.kind;
+      // Panning moves the canvas already, and a freehand stroke would smear along the edge.
+      if (kind === 'pan' || kind === 'sketch' || kind === 'text' || frame) return;
+      frame = requestAnimationFrame(tick);
     };
     const up = (e: MouseEvent) => {
       if (!drag.current && !overCanvas(e.target)) return;
       handlers.current.onMouseUp(e);
     };
+    // Caught before anything else sees it, and on `window`: a pan may well end over a sidebar,
+    // where the browser's own menu would come up.
+    const menu = (e: MouseEvent) => {
+      if (!swallowMenu.current) return;
+      swallowMenu.current = false;
+      e.preventDefault();
+      e.stopPropagation();
+    };
     window.addEventListener('mousemove', move);
     window.addEventListener('mouseup', up);
+    window.addEventListener('contextmenu', menu, true);
     return () => {
+      cancelAnimationFrame(frame);
       window.removeEventListener('mousemove', move);
       window.removeEventListener('mouseup', up);
+      window.removeEventListener('contextmenu', menu, true);
     };
   }, []);
 
@@ -1596,12 +1679,15 @@ export function Canvas({
       <div className="canvas-hint">
         クリックで図形、ダブルクリックでテキスト
         <br />
+        画面を動かすにはホイールか Space+ドラッグ
+        <br />
         {vim ? 'r 四角 / e 楕円 / a 矢印 / t テキスト' : '図形の縁の緑の点から、次の図形や矢印へ'}
       </div>
     )}
     <svg
       ref={svgRef}
-      className="canvas"
+      // The grab cursor wins over every shape's own: whatever is pressed, the canvas moves.
+      className={`canvas${isPanning ? ' panning' : spaceDown || state.tool === 'hand' ? ' pannable' : ''}`}
       style={{ cursor: bgCursor }}
       onMouseDown={(e) => onMouseDown(e)}
       onDoubleClick={onDoubleClick}
@@ -1665,6 +1751,7 @@ export function Canvas({
           />
         ))}
         {hoverShape &&
+          state.tool !== 'hand' &&
           (mode === 'normal' || mode === 'insert') &&
           !drag.current &&
           connectDots(hoverShape, inv)}

@@ -66,6 +66,7 @@ export type DrawKind = 'rect' | 'ellipse' | 'diamond' | 'triangle' | 'frame';
 /** Active mouse tool: what a drag on empty canvas creates. */
 export type MouseTool =
   | 'select'
+  | 'hand'
   | 'sketch'
   | 'pen'
   | 'rect'
@@ -81,7 +82,7 @@ export type MouseTool =
  * unused — a plain-mode user had no way at all to change tools without a trip to the toolbar,
  * even though App.tsx was already swallowing these keys.
  *
- * Each tool gets a mnemonic letter and a digit. The letters deliberately match vim's own draw
+ * Each tool gets a mnemonic letter and (but for the hand, there being only ten) a digit. The letters deliberately match vim's own draw
  * keys (`r`/`e`/`q`/`g`/`o`/`a`/`t`), so the two modes teach each other rather than competing;
  * the digits follow the toolbar's left-to-right order. In vim mode these same letters are the
  * modal commands, so none of this applies there.
@@ -92,6 +93,7 @@ export type MouseTool =
  */
 export const TOOL_KEYS: Record<MouseTool, string[]> = {
   select: ['v', '1'],
+  hand: ['h'],
   sketch: ['s', '2'],
   pen: ['p', '3'],
   rect: ['r', '4'],
@@ -734,7 +736,7 @@ function leaveGroup(state: EditorState): EditorState | null {
  * pointer, so the next drag moves what was just drawn instead of drawing over it. Auto and Pen
  * stay on, since drawing by hand is a string of strokes. */
 function releasedTool(state: EditorState): Pick<EditorState, 'tool'> {
-  const sticky = state.toolLocked || state.tool === 'sketch' || state.tool === 'pen';
+  const sticky = state.toolLocked || state.tool === 'sketch' || state.tool === 'pen' || state.tool === 'hand';
   return { tool: sticky ? state.tool : 'select' };
 }
 

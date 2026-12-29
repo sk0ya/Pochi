@@ -1054,6 +1054,16 @@ img.icon-preview {
   background: var(--bg);
 }
 
+.canvas.pannable,
+.canvas.pannable * {
+  cursor: grab !important;
+}
+
+.canvas.panning,
+.canvas.panning * {
+  cursor: grabbing !important;
+}
+
 .canvas-hint {
   position: absolute;
   top: 46%;

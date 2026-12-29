@@ -197,6 +197,12 @@ export function TextEditOverlay({
       defaultValue={label}
       onCompositionStart={begin}
       onInput={(e) => {
+        // Space is for grabbing the canvas while nothing is being typed; an IME gets its own
+        // (full-width) one in here regardless.
+        if (!editing && !e.currentTarget.value.slice(label.length).trim()) {
+          e.currentTarget.value = label;
+          return;
+        }
         begin();
         const typed = e.currentTarget.value;
         setText(typed);
