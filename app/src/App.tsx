@@ -39,7 +39,7 @@ import { TextBar } from './components/TextBar';
 import { TextEditOverlay } from './components/TextEditOverlay';
 import { Toolbar } from './components/Toolbar';
 import { docToExcalidraw, excalidrawToDoc } from './excalidraw';
-import { flowKey, isArmedEditor, isTextEntry } from './dom';
+import { flowKey, isArmedEditor, isTextEntry, stepSide } from './dom';
 import * as library from './library';
 import type { LibraryEntry, LibraryIndex } from './library';
 import { parseDiagram } from './model/diagramText';
@@ -271,9 +271,12 @@ function parseExportTheme(arg: string | undefined): ExportTheme | undefined | nu
 /** Keys the reducer acts on (prevent browser defaults). */
 const HANDLED = new Set([
   ...Object.values(TOOL_KEYS).flat(),
-  'f', '?', 'Enter', 'Escape', 'F2', 'Delete', 'Backspace',
-  'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown',
+  'f', 'i', 'd', 'x', 'y', 'u', '?', 'Enter', 'Escape', 'F2', 'Delete', 'Backspace',
 ]);
+
+const ARROW_SIDE: Record<string, LoopSide | undefined> = {
+  ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'top', ArrowDown: 'bottom',
+};
 
 /** Keys on the way to typing a character that aren't one themselves. */
 const TEXT_LEAD_KEYS = new Set([
@@ -853,7 +856,7 @@ export default function App() {
   useEffect(() => {
     if (!state.clipboard) return;
     navigator.clipboard?.writeText?.(serializeClipboard(state.clipboard)).catch(() => {
-      /* no permission; internal paste (`.`) still works via state.clipboard */
+      /* no permission; internal paste (`p`, `.`) still works via state.clipboard */
     });
   }, [state.clipboard]);
 
@@ -1272,11 +1275,7 @@ export default function App() {
   }, [viewport]);
 
   const [textBar, setTextBar] = useState<{ slash: boolean } | null>(null);
-  const closeTextBar = useCallback(() => {
-    setTextBar(null);
-    // Back to the canvas — to the armed editor if a shape is selected, so typing into it works.
-    setTimeout(() => document.querySelector<HTMLTextAreaElement>('.canvas-wrap .text-edit')?.focus({ preventScroll: true }));
-  }, []);
+  const closeTextBar = useCallback(() => setTextBar(null), []);
 
   /** Every command there is, for the text bar's `/`. */
   const commands = useMemo((): Command[] => {
@@ -1404,18 +1403,25 @@ export default function App() {
     [viewport, visibleRect],
   );
 
+  /** An arrow key, or Alt+hjkl: moves the selection; with none, the canvas. */
+  const nudge = useCallback((side: LoopSide, big: boolean) => {
+    if (stateRef.current.selectedIds.length) {
+      const key = { left: 'ArrowLeft', right: 'ArrowRight', top: 'ArrowUp', bottom: 'ArrowDown' }[side];
+      dispatch({ type: 'KEY', key, ctrl: false, shift: big });
+      return;
+    }
+    const step = big ? 240 : 60;
+    const [dx, dy] = { left: [step, 0], right: [-step, 0], top: [0, step], bottom: [0, -step] }[side];
+    dispatch({ type: 'PAN', dx, dy });
+  }, []);
+
   /** Alt+hjkl / Alt+Shift+hjkl (see flowKey). */
-  const moveOrGrow = useCallback(
+  const nudgeOrGrow = useCallback(
     ({ side, grow }: { side: LoopSide; grow: boolean }) => {
-      if (grow) {
-        dispatch({ type: 'GROW_SIDE', side });
-        return;
-      }
-      const v = visibleRect();
-      dispatch({ type: 'STEP_SIDE', side, middle: { x: v.x + v.w / 2, y: v.y + v.h / 2 } });
-      dispatch({ type: 'CENTER', ...viewport() });
+      if (grow) dispatch({ type: 'GROW_SIDE', side });
+      else nudge(side, false);
     },
-    [viewport, visibleRect],
+    [nudge],
   );
 
   /* global keyboard */
@@ -1438,9 +1444,6 @@ export default function App() {
         dispatch({ type: 'CONTEXT_MENU_CLOSE' });
         if (e.key === 'Escape') return;
       }
-      // One item selected: characters are its text, not shortcuts. Left alone here,
-      // they land in the armed editor, which takes it from there (see TextEditOverlay).
-      if (isArmedEditor(e.target) && e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) return;
       // HINT mode needs the full alphabet for two-letter labels, not just the
       // fixed HANDLED set below.
       if (s.mode === 'hint') {
@@ -1452,13 +1455,12 @@ export default function App() {
         }
         return;
       }
-      // Ahead of everything that lets Alt combinations go by. The armed editor has the focus while
-      // a shape is selected, and this has to work from there.
+      // Ahead of everything that lets Alt combinations go by.
       const flow = flowKey(e);
       if (flow) {
         e.preventDefault();
-        // A held key walks along the diagram but doesn't go on spawning boxes.
-        if (!s.showHelp && !(flow.grow && e.repeat)) moveOrGrow(flow);
+        // A held key goes on moving but doesn't go on spawning boxes.
+        if (!s.showHelp && !(flow.grow && e.repeat)) nudgeOrGrow(flow);
         return;
       }
 
@@ -1525,7 +1527,7 @@ export default function App() {
         dispatch({ type: 'TOGGLE_HELP' });
         return;
       }
-      if ((e.key === '/' || e.key === '／') && s.mode === 'normal' && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      if ((e.key === '/' || e.key === '／' || e.key === ':') && s.mode === 'normal' && !e.ctrlKey && !e.altKey && !e.metaKey) {
         e.preventDefault();
         setTextBar({ slash: true });
         return;
@@ -1535,7 +1537,8 @@ export default function App() {
         dispatch({ type: 'SEARCH_OPEN' });
         return;
       }
-      if (e.key === 'F3' && s.mode === 'normal') {
+      const next = e.key === 'F3' || (e.key.toLowerCase() === 'n' && !e.ctrlKey && !e.altKey && !e.metaKey);
+      if (next && s.mode === 'normal') {
         e.preventDefault();
         dispatch({ type: 'SEARCH_STEP', dir: e.shiftKey ? -1 : 1 });
         dispatch({ type: 'REVEAL_SELECTION', ...viewport() });
@@ -1551,16 +1554,19 @@ export default function App() {
         dispatch({ type: 'RESET_ZOOM', center: viewportCenter() });
         return;
       }
-      // Arrows move the selection; with none, they move the canvas 
-      if (s.mode === 'normal' && !s.selectedIds.length && !e.ctrlKey && !e.altKey && !e.metaKey) {
-        const step = e.shiftKey ? 240 : 60;
-        const [dx, dy] =
-          { ArrowLeft: [step, 0], ArrowRight: [-step, 0], ArrowUp: [0, step], ArrowDown: [0, -step] }[e.key] ?? [0, 0];
-        if (dx || dy) {
-          e.preventDefault();
-          dispatch({ type: 'PAN', dx, dy });
-          return;
-        }
+      const step = s.mode === 'normal' && !s.showHelp ? stepSide(e) : null;
+      if (step) {
+        e.preventDefault();
+        const v = visibleRect();
+        dispatch({ type: 'STEP_SIDE', side: step, middle: { x: v.x + v.w / 2, y: v.y + v.h / 2 } });
+        dispatch({ type: 'CENTER', ...viewport() });
+        return;
+      }
+      const arrow = ARROW_SIDE[e.key];
+      if (arrow && s.mode === 'normal' && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        e.preventDefault();
+        nudge(arrow, e.shiftKey);
+        return;
       }
       if (e.key === '+' || e.key === '=' || e.key === '-') {
         e.preventDefault();
@@ -1578,12 +1584,22 @@ export default function App() {
         dispatch({ type: 'REPEAT', at: pointerOnCanvas() });
         return;
       }
-      // On through the shapes. Only from a selection, and not from a button or field: otherwise
-      // Tab goes on moving the focus around the page.
-      if (e.key === 'Tab' && s.mode === 'normal' && s.selectedIds.length && !s.showHelp) {
-        if (e.target !== document.body && !isArmedEditor(e.target)) return;
+      if (e.key === 'p' && s.mode === 'normal' && !s.showHelp) {
         e.preventDefault();
-        dispatch({ type: 'KEY', key: 'Tab', ctrl: false, shift: e.shiftKey });
+        if (s.clipboard) dispatch({ type: 'PASTE_CLIP', clip: s.clipboard, view: visibleRect() });
+        return;
+      }
+      if (e.key === 'z' && s.mode === 'normal') {
+        e.preventDefault();
+        dispatch({ type: 'CENTER', ...viewport(), always: true });
+        return;
+      }
+      // On through the shapes. Tab only from a selection, and not from a button or field:
+      // otherwise it goes on moving the focus around the page.
+      const tab = e.key === 'Tab' && s.selectedIds.length > 0 && e.target === document.body;
+      if ((tab || e.key === 'w' || e.key === 'b') && s.mode === 'normal' && !s.showHelp) {
+        e.preventDefault();
+        dispatch({ type: 'KEY', key: e.key, ctrl: false, shift: e.shiftKey });
         dispatch({ type: 'REVEAL_SELECTION', ...viewport() });
         return;
       }
@@ -1594,7 +1610,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [save, open, doCopyPng, moveOrGrow, pointerOnCanvas, viewport, viewportCenter]);
+  }, [save, open, doCopyPng, nudge, nudgeOrGrow, pointerOnCanvas, viewport, viewportCenter, visibleRect]);
 
   /* Bring what's being written into view: clicking onward with the connect dots, or Tab-ing
    * through a frame, soon runs past the edge of the screen. Slides just far enough, and only
@@ -1651,8 +1667,7 @@ export default function App() {
         dispatch({ type: 'PASTE_CLIP', clip, view: visibleRect() });
         return;
       }
-      // An item waiting to be typed into takes pasted text like typed text: left alone, the
-      // paste lands in the armed editor (see TextEditOverlay).
+      // Over the shape picker it lands in the armed editor, like typed text (see TextEditOverlay).
       if (isArmedEditor(e.target)) return;
       e.preventDefault();
       dispatch({ type: 'ADD_TEXT', text, at: insertPoint() });
@@ -1732,8 +1747,8 @@ export default function App() {
           <Canvas state={state} dispatch={dispatch} svgRef={canvasRef} />
           <RemoteCursors cursors={peerCursors} view={state.view} />
           <SelectionBar state={state} dispatch={dispatch} />
-          {/* Holds the keyboard focus while an item is selected, so it steps aside. */}
-          {!presentation.presenting && <TextEditOverlay state={state} dispatch={dispatch} onFlowKey={moveOrGrow} />}
+          {/* Holds the keyboard focus while something is being written, so it steps aside. */}
+          {!presentation.presenting && <TextEditOverlay state={state} dispatch={dispatch} onFlowKey={nudgeOrGrow} />}
           <ContextMenu state={state} dispatch={dispatch} onInsertImage={(at) => void importImage(at)} />
         </div>
       </div>

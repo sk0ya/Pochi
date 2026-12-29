@@ -180,7 +180,7 @@ describe('HINT mode: narrowing and jump', () => {
   });
 });
 
-describe('Tab / Shift+Tab: from shape to shape in reading order', () => {
+describe('w / b and Tab / Shift+Tab: from shape to shape in reading order', () => {
   // s1 and s2 share a row, s3 is below: that's the reading order.
   const s1 = rect('s1', GRID * 20, GRID * 20);
   const s2 = rect('s2', GRID * 40, GRID * 20);
@@ -202,6 +202,12 @@ describe('Tab / Shift+Tab: from shape to shape in reading order', () => {
     expect([end.selectedIds, end.msg]).toEqual([['s3'], '次の図形はありません']);
     const start = tab(from(doc, 's1'), true);
     expect([start.selectedIds, start.msg]).toEqual([['s1'], '前の図形はありません']);
+  });
+
+  it('does the same with w and b, which also start from where was last clicked', () => {
+    expect(type(from(doc, 's1'), 'ww').selectedIds).toEqual(['s3']);
+    expect(type(from(doc, 's3'), 'bb').selectedIds).toEqual(['s1']);
+    expect(key({ ...fresh(doc), cursor: { x: GRID * 30, y: GRID * 22 } }, 'w').selectedIds).toEqual(['s2']);
   });
 
   it('retraces its steps on a diagonal layout (reading order is a total order)', () => {
@@ -2262,6 +2268,25 @@ describe('plain paste after a cut', () => {
   });
 });
 
+describe('letters from vim', () => {
+  const doc: Doc = { shapes: [rect('a', 0, 0)], connectors: [] };
+  const on = { ...fresh(doc), selectedIds: ['a'] };
+
+  it('i edits, y copies, d and x delete, u undoes', () => {
+    expect(key(on, 'i')).toMatchObject({ mode: 'insert', editingId: 'a' });
+    expect(key(on, 'y').clipboard?.shapes).toHaveLength(1);
+    for (const k of ['d', 'x']) {
+      const gone = key(on, k);
+      expect(gone.doc.shapes).toEqual([]);
+      expect(key(gone, 'u').doc).toBe(doc);
+    }
+  });
+
+  it('do nothing with nothing selected', () => {
+    for (const k of ['i', 'd', 'x']) expect(key(fresh(doc), k)).toMatchObject({ doc, mode: 'normal' });
+  });
+});
+
 describe('undo keys', () => {
   it('Ctrl+Z, Ctrl+Y and Ctrl+R', () => {
     const doc: Doc = { shapes: [rect('a', 0, 0)], connectors: [] };
@@ -2295,7 +2320,7 @@ describe('TIDY', () => {
   });
 });
 
-describe('Alt+hjkl', () => {
+describe('hjkl, and growing with Alt+Shift+hjkl', () => {
   const doc: Doc = {
     shapes: [
       rect('a', 0, 0), rect('b', GRID * 10, GRID), rect('far', GRID * 30, 0), rect('below', GRID, GRID * 12),

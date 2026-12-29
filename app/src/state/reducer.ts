@@ -84,7 +84,8 @@ export type MouseTool =
 
 /**
  * Keys that pick a mouse tool. Each tool gets a mnemonic letter and (but for the hand, there
- * being only ten) a digit, in the toolbar's left-to-right order.
+ * being only ten) a digit, in the toolbar's left-to-right order. The pen has only its digit and
+ * the hand is M (move): P pastes and H is a direction, as in vim.
  *
  * Keyed by tool rather than by key so there's no ordering subtlety: the Toolbar reads it to
  * label each button, `toolForKey` scans it to resolve a press, and neither can drift from the
@@ -92,9 +93,9 @@ export type MouseTool =
  */
 export const TOOL_KEYS: Record<MouseTool, string[]> = {
   select: ['v', '1'],
-  hand: ['h'],
+  hand: ['m'],
   sketch: ['s', '2'],
-  pen: ['p', '3'],
+  pen: ['3'],
   rect: ['r', '4'],
   ellipse: ['e', '5'],
   diamond: ['q', '6'],
@@ -244,7 +245,7 @@ export type Action =
   | { type: 'DRAG_DUPLICATE'; id: string }
   /** Clicking a connect dot: the same shape again on that side, already connected. */
   | { type: 'GROW_SHAPE'; id: string; p: Pt }
-  /** Alt+hjkl: on to the next shape that way. `middle` is the centre of the screen. */
+  /** hjkl: on to the next shape that way. `middle` is the centre of the screen. */
   | { type: 'STEP_SIDE'; side: LoopSide; middle: Pt }
   /** Alt+Shift+hjkl: a new shape that way, connected and ready to be written in. */
   | { type: 'GROW_SIDE'; side: LoopSide }
@@ -321,8 +322,8 @@ export type Action =
   | { type: 'FIT'; screenW: number; screenH: number }
   /** Brings the selection into sight, zooming out if it's too big; leaves the view if it's there. */
   | { type: 'REVEAL_SELECTION'; screenW: number; screenH: number }
-  /** Centres on the cursor, unless it's in sight already. */
-  | { type: 'CENTER'; screenW: number; screenH: number }
+  /** Centres on the cursor, unless it's in sight already; `always` does it regardless. */
+  | { type: 'CENTER'; screenW: number; screenH: number; always?: boolean }
   | { type: 'UNDO' }
   | { type: 'REDO' }
   | { type: 'NEW' }
@@ -577,7 +578,7 @@ function readingOrder(shapes: Shape[]): { sorted: Shape[]; cmp: (a: Pt, b: Pt) =
   return { sorted: [...shapes].sort((s1, s2) => cmp(labelCenter(s1), labelCenter(s2))), cmp };
 }
 
-/** Tab / Shift+Tab: from the selection to the next (`dir: 1`) or previous shape in reading order,
+/** `w` / `b`, or Tab / Shift+Tab: from the selection (or, with none, the last place clicked) to the next (`dir: 1`) or previous shape in reading order,
  * whole group and all. A selected group is stepped over as one. From an arrow it's on to the shape it points
  * at, or back to the one it comes from. */
 function stepShape(state: EditorState, dir: 1 | -1): EditorState {
@@ -772,7 +773,7 @@ function currentShape(state: EditorState): Shape | undefined {
   return id ? findShape(state.doc, id) : undefined;
 }
 
-/** Alt+hjkl: selects the next thing over on `side` (see stopsOf). With nothing selected, starts at
+/** hjkl: selects the next thing over on `side` (see stopsOf). With nothing selected, starts at
  * the one nearest `middle`, the centre of the screen. */
 function stepSide(state: EditorState, side: LoopSide, middle: Pt): EditorState {
   const { doc, selectedIds: ids } = state;
@@ -1211,8 +1212,7 @@ function stepSearch(state: EditorState, dir: 1 | -1): EditorState {
 
 /**
  * `.`: does `lastEdit` again at the cursor, which the caller has put where the pointer is. What
- * it makes isn't left selected: letters typed at a selected item are its text, so the next `.`
- * would be written into it instead of stamping one more.
+ * it makes isn't left selected, so stamping several doesn't keep opening the selection's bar.
  */
 function repeatLastEdit(state: EditorState): EditorState {
   const edit = state.lastEdit;
@@ -1273,7 +1273,7 @@ function handleKey(state: EditorState, key: string, ctrl: boolean, shift: boolea
     }
     return leaveGroup(state) ?? { ...state, selectedIds: [], msg: '', showHelp: false };
   }
-  if (key === 'Delete' || key === 'Backspace') {
+  if (key === 'Delete' || key === 'Backspace' || key === 'd' || key === 'x') {
     if (!state.selectedIds.length) return state;
     const doc = state.selectedIds.reduce((d, id) => deleteItem(d, id), state.doc);
     // Nothing takes the deleted item's place as the selection: a second Delete, or the next
@@ -1281,11 +1281,14 @@ function handleKey(state: EditorState, key: string, ctrl: boolean, shift: boolea
     return commit(state, doc, { selectedIds: [], msg: 'deleted', lastEdit: { kind: 'delete' } });
   }
   if (key === 'Tab') return stepShape(state, shift ? -1 : 1);
+  if (key === 'w') return stepShape(state, 1);
+  if (key === 'b') return stepShape(state, -1);
   if (key === 'f') return startHint(state);
+  if (key === 'u') return reduceCore(state, { type: 'UNDO' });
+  if (key === 'y') return reduceCore(state, { type: 'COPY' });
   if (key === '?') return { ...state, showHelp: !state.showHelp };
-  if ((key === 'F2' || key === 'Enter') && state.selectedIds.length === 1) return startEdit(state, state.selectedIds[0]);
-  // Tool shortcuts (see TOOL_KEYS). With one item selected letters never get this far: they're
-  // typed into it (see TextEditOverlay).
+  if ((key === 'F2' || key === 'Enter' || key === 'i') && state.selectedIds.length === 1) return startEdit(state, state.selectedIds[0]);
+  // Tool shortcuts (see TOOL_KEYS).
   const tool = toolForKey(key);
   if (tool) return { ...pickTool(state, tool), msg: `tool: ${tool}` };
   const delta = arrowDelta(key, GRID * (shift ? BIG_STEP : 1));
@@ -1968,7 +1971,7 @@ function reduceCore(state: EditorState, action: Action): EditorState {
       const m = GRID * 4; // breathing room, so a landing right at the edge still re-centers
       const x = state.cursor.x * state.view.scale + state.view.x;
       const y = state.cursor.y * state.view.scale + state.view.y;
-      if (x >= m && x <= action.screenW - m && y >= m && y <= action.screenH - m) return state;
+      if (!action.always && x >= m && x <= action.screenW - m && y >= m && y <= action.screenH - m) return state;
       return {
         ...state,
         view: {

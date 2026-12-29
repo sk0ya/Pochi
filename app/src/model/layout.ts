@@ -480,7 +480,7 @@ export function spotBeside(doc: Doc, src: Shape, side: LoopSide, w: number, h: n
   return at;
 }
 
-/** Something Alt+hjkl can land on: a shape, a line drawn on its own, or a whole group of them. */
+/** Something hjkl can land on: a shape, a line drawn on its own, or a whole group of them. */
 export interface Stop {
   ids: string[];
   /** What it's measured by, a group's lines included: a stamp of a person is mostly lines. */

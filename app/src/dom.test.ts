@@ -1,8 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { flowKey } from './dom';
+import { flowKey, stepSide } from './dom';
 
 const press = (key: string, code: string, mods: Partial<KeyboardEvent> = {}) =>
   flowKey({ key, code, altKey: true, ctrlKey: false, metaKey: false, shiftKey: false, ...mods });
+
+it('stepSide reads hjkl alone, Caps Lock or not', () => {
+  const on = (key: string, mods = {}) =>
+    stepSide({ key, altKey: false, ctrlKey: false, metaKey: false, shiftKey: false, ...mods });
+  expect(['h', 'j', 'k', 'l', 'L', 'w', 'ArrowLeft'].map((k) => on(k))).toEqual([
+    'left', 'bottom', 'top', 'right', 'right', null, null,
+  ]);
+  expect(on('l', { altKey: true })).toBeNull();
+  expect(on('L', { shiftKey: true })).toBeNull();
+});
 
 describe('flowKey', () => {
   it('reads Alt+hjkl, with Shift for growing', () => {

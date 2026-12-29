@@ -97,7 +97,7 @@ export function SelectionBar({ state, dispatch }: { state: EditorState; dispatch
       ref={ref}
       className="selection-bar"
       style={{ left: pos?.left ?? 0, top: pos?.top ?? 0, visibility: pos ? 'visible' : 'hidden' }}
-      // Keeps the focus on the selected item, so typing still goes into it afterwards.
+      // Keeps the focus off the bar, so the keys go on acting on the selection.
       onMouseDown={(e) => e.preventDefault()}
     >
       <button

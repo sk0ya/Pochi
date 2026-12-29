@@ -2,9 +2,9 @@ import type { LoopSide } from './model/types';
 
 /** Whether a key event's target is somewhere the user is typing, so global shortcuts keep out.
  *
- * The label editor doesn't count while it is merely *armed*: it sits focused and invisible over
- * a selected item, waiting for a first keystroke (see TextEditOverlay), and until that arrives
- * Delete, the arrows and Ctrl+C still belong to the canvas. */
+ * The label editor doesn't count while it is merely *armed*: it sits focused and invisible under
+ * the shape picker, waiting for a first keystroke (see TextEditOverlay), and until that arrives
+ * the keys still belong to the canvas. */
 export function isTextEntry(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   if (target.tagName !== 'INPUT' && target.tagName !== 'TEXTAREA') return false;
@@ -20,7 +20,15 @@ const SIDE_OF_KEY: Record<string, LoopSide> = {
   ArrowLeft: 'left', ArrowDown: 'bottom', ArrowUp: 'top', ArrowRight: 'right',
 };
 
-/** Alt+hjkl (on to the next shape) and Alt+Shift+hjkl (grow a new one), or null for any other
+/** hjkl alone: on to the next shape that way. Null for any other key. */
+export function stepSide(
+  e: Pick<KeyboardEvent, 'key' | 'altKey' | 'ctrlKey' | 'metaKey' | 'shiftKey'>,
+): LoopSide | null {
+  if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.key.length !== 1) return null;
+  return SIDE_OF_KEY[e.key.toLowerCase()] ?? null;
+}
+
+/** Alt+hjkl (move the selection) and Alt+Shift+hjkl (grow a new one), or null for any other
  * key. With Japanese input on `key` may say only 'Process', so the key's position (`code`) steps
  * in whenever `key` isn't a letter; when it is, it wins, for layouts that move the letters.
  * Alt+arrows do the same: key remappers commonly turn Alt+hjkl into arrows with Alt still held,

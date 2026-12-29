@@ -29,15 +29,12 @@ const CONNECTOR_BOX_H = 40;
 
 /** Textarea floated over the shape being edited (insert mode).
  *
- * It is also there — focused but invisible — whenever exactly one item is
- * selected, so that simply starting to type writes into it. It has to be the *same* element
- * before and after that first keystroke: an IME starts composing in whatever has the focus, and
- * swapping in an editor at that point would lose the first character of anything typed in
- * Japanese. While armed it leaves every other key to the canvas (see isTextEntry in dom.ts).
- *
- * The shape picker arms it too, over the clicked point with no item behind it yet: typing
- * instead of picking a shape puts a text box there. Not the picker at the loose end of an arrow
- * just drawn, though: the arrow is selected then, and typing labels it. */
+ * It is also there — focused but invisible — while the shape picker is open, over the clicked
+ * point with no item behind it yet: typing instead of picking a shape puts a text box there. It
+ * has to be the *same* element before and after that first keystroke: an IME starts composing in
+ * whatever has the focus, and swapping in an editor at that point would lose the first character
+ * of anything typed in Japanese. While armed like that it leaves every other key to the canvas
+ * (see isTextEntry in dom.ts). Not for the picker at the loose end of an arrow just drawn. */
 export function TextEditOverlay({
   state,
   dispatch,
@@ -50,14 +47,11 @@ export function TextEditOverlay({
 }) {
   const ref = useRef<HTMLTextAreaElement>(null);
   const editing = state.mode === 'insert';
-  // The item just written in. It stays selected but isn't armed again until it's clicked:
-  // having finished a label, the next letter is a shortcut (R for another box), not more text.
-  const [finishedId, setFinishedId] = useState<string | null>(null);
-  const only = state.selectedIds.length === 1 ? state.selectedIds[0] : null;
-  const canArm = state.mode === 'normal' && !state.showHelp;
-  const picker = canArm && state.contextMenu?.picker && !state.contextMenu.link ? state.contextMenu : null;
-  const armedId = canArm && !picker && only !== finishedId ? only : null;
-  const id = editing ? state.editingId : armedId;
+  const picker =
+    state.mode === 'normal' && !state.showHelp && state.contextMenu?.picker && !state.contextMenu.link
+      ? state.contextMenu
+      : null;
+  const id = editing ? state.editingId : null;
   const shape = id ? findShape(state.doc, id) : undefined;
   const conn = id ? state.doc.connectors.find((c) => c.id === id) : undefined;
   // What's in the textarea right now, mirrored here only to size the box below. The textarea
@@ -106,46 +100,9 @@ export function TextEditOverlay({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mountKey]);
 
-  // An armed editor the double-click's own press just took the focus from is the same element
-  // when it turns into the real one, so the mount effect above doesn't run again for it.
-  useEffect(() => {
-    const ta = ref.current;
-    if (editing && ta && document.activeElement !== ta) ta.focus({ preventScroll: true });
-  }, [editing]);
-
   // Adopted: from here on it's an ordinary edit, and a move to another item (Tab) remounts.
   useEffect(() => {
     if (editing) adopting.current = false;
-  }, [editing, id]);
-
-  useEffect(() => {
-    if (finishedId && only !== finishedId) setFinishedId(null);
-  }, [finishedId, only]);
-  // Only a click on the item itself arms it again; panning or using the toolbar in between
-  // mustn't quietly turn the next shortcut into text. On release, not press: the press is what
-  // ends an edit in progress (by blurring it).
-  useEffect(() => {
-    if (!finishedId) return;
-    const clear = (e: MouseEvent) => {
-      const on = e.target instanceof Element ? e.target.closest('[data-id]')?.getAttribute('data-id') : null;
-      if (e.button === 0 && on === finishedId) setFinishedId(null);
-    };
-    window.addEventListener('mouseup', clear);
-    return () => window.removeEventListener('mouseup', clear);
-  }, [finishedId]);
-
-  // Pressing on the canvas takes the focus off the armed editor even when the selection stays
-  // the same (dragging the selected shape, clicking it again), so it's handed back afterwards.
-  useEffect(() => {
-    if (editing || !id) return;
-    const refocus = () =>
-      setTimeout(() => {
-        if (!document.activeElement || document.activeElement === document.body) {
-          ref.current?.focus({ preventScroll: true });
-        }
-      });
-    window.addEventListener('mouseup', refocus);
-    return () => window.removeEventListener('mouseup', refocus);
   }, [editing, id]);
 
   if (!picker && !shape && !conn) return null;
@@ -222,22 +179,16 @@ export function TextEditOverlay({
     ...(editing ? {} : { opacity: 0, pointerEvents: 'none' }),
   };
 
-  /** First sign of typing into a merely selected item, or over the picker: from here on it's
-   * being edited. */
+  /** First sign of typing over the picker: from here on it's a text box being edited. */
   const begin = () => {
-    if (picker) {
-      if (adopting.current) return;
-      adopting.current = true;
-      dispatch({ type: 'TEXT_AT', p: picker.world });
-      dispatch({ type: 'CONTEXT_MENU_CLOSE' });
-      return;
-    }
-    if (!editing && id) dispatch({ type: 'START_INSERT', id });
+    if (!picker || adopting.current) return;
+    adopting.current = true;
+    dispatch({ type: 'TEXT_AT', p: picker.world });
+    dispatch({ type: 'CONTEXT_MENU_CLOSE' });
   };
 
   const commit = () => {
     if (!editing) return;
-    setFinishedId(id);
     dispatch({ type: 'INSERT_COMMIT', label: ref.current?.value ?? '', id: id ?? undefined });
   };
 
