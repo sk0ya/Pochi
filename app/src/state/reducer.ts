@@ -109,15 +109,17 @@ export const TOOL_KEYS: Record<MouseTool, string[]> = {
  * text: `i` the start, `a` the end. */
 export const EDIT_KEYS: Record<string, string | undefined> = { i: 'I', a: 'GA' };
 
-/** Keys that grow a new shape out of the one selected, like Alt+Shift+hjkl but easier to press.
- * `o` and `O` as in vim. `I` and `A`, the capitals of the keys that write in it, are for the one
- * before and the one after along the arrows: that one is edited if it's there (see linkedShape). */
-export const GROW_KEYS: Record<string, { side: LoopSide; to?: 'before' | 'after' } | undefined> = {
+/** Keys that go on from the selected shape to the one next to it: it's edited if an arrow joins
+ * the two (see linkedShape), and otherwise grown on `side`. `I` and `A`, the capitals of the keys
+ * that write in the shape itself, mean the one before and after along the arrows, wherever that
+ * is; `o` and `O`, as in vim, the one below and above. */
+export const GROW_KEYS: Record<string, { side: LoopSide; to: LinkedAs } | undefined> = {
   I: { side: 'left', to: 'before' },
   A: { side: 'right', to: 'after' },
-  o: { side: 'bottom' },
-  O: { side: 'top' },
+  o: { side: 'bottom', to: 'below' },
+  O: { side: 'top', to: 'above' },
 };
+type LinkedAs = 'before' | 'after' | 'below' | 'above';
 
 /** The tool a keypress selects, if any (see {@link TOOL_KEYS}). */
 export function toolForKey(key: string): MouseTool | undefined {
@@ -747,8 +749,9 @@ function insertShapeAt(state: EditorState, kind: DrawKind, p: Pt, link?: string)
  * wiring up each box. It copies the look and size but not the text. If the spot is taken (a
  * second branch off the same side), the new shape slides along that side to the first free one.
  */
-/** The shape an arrow comes to `id` from ('before') or goes to ('after'); the nearest of several. */
-function linkedShape(doc: Doc, id: string, to: 'before' | 'after'): Shape | undefined {
+/** The shape an arrow comes to `id` from ('before') or goes to ('after'), or that is joined to it
+ * either way and lies below or above; the nearest of several. */
+function linkedShape(doc: Doc, id: string, to: LinkedAs): Shape | undefined {
   const src = findShape(doc, id);
   if (!src) return undefined;
   const at = centerOf(src);
@@ -756,9 +759,15 @@ function linkedShape(doc: Doc, id: string, to: 'before' | 'after'): Shape | unde
   return doc.connectors
     .flatMap((c) => {
       const [tail, head] = c.arrowDirection === 'start' ? [c.to, c.from] : [c.from, c.to];
-      const [here, there] = to === 'after' ? [tail, head] : [head, tail];
-      const s = here.shapeId === id && there.shapeId && there.shapeId !== id ? findShape(doc, there.shapeId) : undefined;
-      return s ? [s] : [];
+      const ends = to === 'after' ? [[tail, head]] : to === 'before' ? [[head, tail]] : [[tail, head], [head, tail]];
+      return ends.flatMap(([here, there]) => {
+        const s = here.shapeId === id && there.shapeId && there.shapeId !== id ? findShape(doc, there.shapeId) : undefined;
+        return s ? [s] : [];
+      });
+    })
+    .filter((s) => {
+      if (to === 'before' || to === 'after') return true;
+      return nearestSide(src, centerOf(s)) === (to === 'below' ? 'bottom' : 'top');
     })
     .sort((a, b) => away(a) - away(b))[0];
 }
@@ -1328,9 +1337,9 @@ function handleKey(state: EditorState, key: string, ctrl: boolean, shift: boolea
   const grow = GROW_KEYS[key];
   const from = grow && currentShape(state);
   if (from) {
-    const there = grow.to && linkedShape(state.doc, from.id, grow.to);
+    const there = linkedShape(state.doc, from.id, grow.to);
     if (there) return startEdit(state, there.id, EDIT_KEYS.a);
-    return reduceCore(state, { type: 'GROW_SIDE', side: grow.side, before: grow.to === 'before' });
+    return reduceCore(state, { type: 'GROW_SIDE', side: grow.side, before: grow.to === 'before' || grow.to === 'above' });
   }
   const editKeys = key === 'F2' || key === 'Enter' ? '' : EDIT_KEYS[key];
   if (editKeys !== undefined && state.selectedIds.length === 1) return startEdit(state, state.selectedIds[0], editKeys);

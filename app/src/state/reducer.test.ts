@@ -2450,12 +2450,12 @@ describe('writing in and growing the selected shape by letter', () => {
     const s = press(key, ['a']);
     const added = s.doc.shapes[2];
     expect([Math.sign(added.x - box.x), Math.sign(added.y - box.y)]).toEqual([dx, dy]);
-    const [from, to] = key === 'I' ? [added.id, 'a'] : ['a', added.id];
+    const [from, to] = key === 'I' || key === 'O' ? [added.id, 'a'] : ['a', added.id];
     expect(s.doc.connectors[0]).toMatchObject({ from: { shapeId: from }, to: { shapeId: to } });
     expect(s.editingId).toBe(added.id);
   });
 
-  it('I and A edit the one before or after if an arrow leads there, o always adds', () => {
+  it('I and A edit the one before or after if an arrow leads there', () => {
     const far = { ...box, id: 'far', x: 2000 };
     const link = (id: string, from: string, to: string, arrowDirection?: 'start') => ({
       id, from: { shapeId: from, x: 0, y: 0 }, to: { shapeId: to, x: 0, y: 0 }, label: '', arrowDirection,
@@ -2472,7 +2472,27 @@ describe('writing in and growing the selected shape by letter', () => {
     // Drawn the other way round, with its head at the start.
     expect(on('A', 'b', [link('1', 'a', 'b', 'start')]).editingId).toBe('a');
     expect(on('I', 'a', chain).doc.shapes).toHaveLength(4);
-    expect(on('o', 'a', chain).doc.shapes).toHaveLength(4);
+  });
+
+  it('o and O edit what is joined below or above, and add there otherwise', () => {
+    const below = { ...box, id: 'below', y: 560 };
+    const right = { ...box, id: 'right', x: 640 };
+    const link = (from: string, to: string) => ({
+      id: from + to, from: { shapeId: from, x: 0, y: 0 }, to: { shapeId: to, x: 0, y: 0 }, label: '',
+    });
+    const on = (key: string, id: string, connectors: ReturnType<typeof link>[]) =>
+      reduce(
+        { ...initialState({ shapes: [box, below, right], connectors }, false), selectedIds: [id] },
+        { type: 'KEY', key, ctrl: false, shift: false },
+      );
+    // Whichever way the arrow points.
+    for (const joined of [link('a', 'below'), link('below', 'a')]) {
+      expect(on('o', 'a', [joined]).editingId).toBe('below');
+      expect(on('O', 'below', [joined]).editingId).toBe('a');
+    }
+    // One beside it, or below but not joined, is no answer.
+    expect(on('o', 'a', [link('a', 'right')]).doc.shapes).toHaveLength(4);
+    expect(on('o', 'a', []).doc.shapes).toHaveLength(4);
   });
 
   it('leaves a and o to the tools with none or several selected', () => {
