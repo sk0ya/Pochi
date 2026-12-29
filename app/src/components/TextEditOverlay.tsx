@@ -11,6 +11,7 @@ import {
 } from '../model/doc';
 import { FONT_LINE_H, FONT_SIZE_PX } from '../model/types';
 import { isTextEntry } from '../dom';
+import { TEXT_START_BOX } from '../state/reducer';
 import type { Action, EditorState } from '../state/reducer';
 
 /** Border + padding of `.text-edit` in styles.css, in screen px. Under the global
@@ -30,7 +31,11 @@ const CONNECTOR_BOX_H = 40;
  * selected, so that simply starting to type writes into it. It has to be the *same* element
  * before and after that first keystroke: an IME starts composing in whatever has the focus, and
  * swapping in an editor at that point would lose the first character of anything typed in
- * Japanese. While armed it leaves every other key to the canvas (see isTextEntry in dom.ts). */
+ * Japanese. While armed it leaves every other key to the canvas (see isTextEntry in dom.ts).
+ *
+ * The shape picker arms it too, over the clicked point with no item behind it yet: typing
+ * instead of picking a shape puts a text box there. Not the picker at the loose end of an arrow
+ * just drawn, though: the arrow is selected then, and typing labels it. */
 export function TextEditOverlay({
   state,
   dispatch,
@@ -44,8 +49,9 @@ export function TextEditOverlay({
   // having finished a label, the next letter is a shortcut (R for another box), not more text.
   const [finishedId, setFinishedId] = useState<string | null>(null);
   const only = state.selectedIds.length === 1 ? state.selectedIds[0] : null;
-  const armedId =
-    !state.vim && state.mode === 'normal' && !state.showHelp && only !== finishedId ? only : null;
+  const canArm = !state.vim && state.mode === 'normal' && !state.showHelp;
+  const picker = canArm && state.contextMenu?.picker && !state.contextMenu.link ? state.contextMenu : null;
+  const armedId = canArm && !picker && only !== finishedId ? only : null;
   const id = editing ? state.editingId : armedId;
   const shape = id ? findShape(state.doc, id) : undefined;
   const conn = id ? state.doc.connectors.find((c) => c.id === id) : undefined;
@@ -58,7 +64,16 @@ export function TextEditOverlay({
   // needs a fresh textarea — but never in the middle of an edit, which would drop it.
   const label = shape?.label ?? conn?.label ?? '';
   const mount = useRef({ id, key: '' });
-  if (!editing || mount.current.id !== id) mount.current = { id, key: `${id}:${label}` };
+  // Set while typing over the picker is turning into a text box: that box's id is new, but the
+  // textarea has to stay the one being typed in.
+  const adopting = useRef(false);
+  if (picker) {
+    mount.current = { id: null, key: `picker:${picker.world.x},${picker.world.y}` };
+  } else if (editing && adopting.current) {
+    mount.current = { id, key: mount.current.key };
+  } else if (!editing || mount.current.id !== id) {
+    mount.current = { id, key: `${id}:${label}` };
+  }
   const mountKey = mount.current.key;
 
   useEffect(() => {
@@ -85,6 +100,11 @@ export function TextEditOverlay({
     if (editing && ta && document.activeElement !== ta) ta.focus({ preventScroll: true });
   }, [editing]);
 
+  // Adopted: from here on it's an ordinary edit, and a move to another item (Tab) remounts.
+  useEffect(() => {
+    if (editing) adopting.current = false;
+  }, [editing, id]);
+
   useEffect(() => {
     if (finishedId && only !== finishedId) setFinishedId(null);
   }, [finishedId, only]);
@@ -109,7 +129,7 @@ export function TextEditOverlay({
     return () => window.removeEventListener('mouseup', refocus);
   }, [editing, id]);
 
-  if (!id || (!shape && !conn)) return null;
+  if (!picker && !shape && !conn) return null;
 
   const { view } = state;
   const fontSize = shape?.fontSize ?? conn?.fontSize;
@@ -119,7 +139,12 @@ export function TextEditOverlay({
   const need = labelBox(text, fontSize);
   let rect: { x: number; y: number; w: number; h: number };
   let textAlign: React.CSSProperties['textAlign'];
-  if (shape) {
+  if (picker) {
+    // Where the text box will open, so an IME's candidate window comes up in the right place.
+    const { w, h } = TEXT_START_BOX;
+    rect = { x: picker.world.x - w / 2, y: picker.world.y - h / 2, w, h };
+    textAlign = 'center';
+  } else if (shape) {
     const inner = inscribedBox(shape);
     let w: number;
     let h: number;
@@ -173,9 +198,17 @@ export function TextEditOverlay({
     ...(editing ? {} : { opacity: 0, pointerEvents: 'none' }),
   };
 
-  /** First sign of typing into a merely selected item: from here on it's being edited. */
+  /** First sign of typing into a merely selected item, or over the picker: from here on it's
+   * being edited. */
   const begin = () => {
-    if (!editing) dispatch({ type: 'START_INSERT', id });
+    if (picker) {
+      if (adopting.current) return;
+      adopting.current = true;
+      dispatch({ type: 'TEXT_AT', p: picker.world });
+      dispatch({ type: 'CONTEXT_MENU_CLOSE' });
+      return;
+    }
+    if (!editing && id) dispatch({ type: 'START_INSERT', id });
   };
 
   const commit = () => {

@@ -1064,7 +1064,7 @@ function handleHintKey(state: EditorState, key: string): EditorState {
 
 /** Box a fresh text shape is created with: roomy enough to aim at and start typing into, and
  * the floor its auto-fit then grows from but never shrinks below (see fitToLabel). */
-const TEXT_START_BOX = { w: GRID * 8, h: GRID * 2 };
+export const TEXT_START_BOX = { w: GRID * 8, h: GRID * 2 };
 
 function startTextInsert(state: EditorState, p: Pt, link?: string): EditorState {
   // `p` is where the user aimed (double-click, cursor, context menu), so it becomes the box's

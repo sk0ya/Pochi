@@ -271,6 +271,12 @@ const HANDLED = new Set([
   '0', '1', '2', '3', '4', '5', '6', '7', '8', '9',
 ]);
 
+/** Keys on the way to typing a character that aren't one themselves. */
+const TEXT_LEAD_KEYS = new Set([
+  'Shift', 'CapsLock', 'Process', 'Unidentified', 'Dead', 'ZenkakuHankaku', 'Zenkaku', 'Hankaku', 'KanjiMode',
+  'HiraganaKatakana', 'Hiragana', 'Katakana', 'Romaji', 'Convert', 'NonConvert', 'Alphanumeric', 'Eisu',
+]);
+
 export default function App() {
   const [state, dispatch] = useReducer(reduce, undefined, init);
   const stateRef = useRef(state);
@@ -1308,6 +1314,15 @@ export default function App() {
       if (isTextEntry(e.target)) return;
       if (s.mode === 'insert' || s.mode === 'command' || s.mode === 'search') return;
       if (s.contextMenu) {
+        // Typing over the shape picker writes a text box there (see TextEditOverlay), so what
+        // leads up to a character — Shift, switching the IME on, the IME's own keydown, which
+        // arrives as 'Process' — must leave the picker open.
+        if (
+          s.contextMenu.picker && !s.contextMenu.link &&
+          isArmedEditor(e.target) &&
+          !e.ctrlKey && !e.altKey && !e.metaKey &&
+          (e.key.length === 1 || TEXT_LEAD_KEYS.has(e.key))
+        ) return;
         dispatch({ type: 'CONTEXT_MENU_CLOSE' });
         if (e.key === 'Escape') return;
       }
