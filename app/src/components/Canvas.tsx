@@ -727,10 +727,10 @@ export function Canvas({
   // `clickAt` below (see DOUBLE_CLICK_MS).
   const lastClick = useRef<{ t: number; x: number; y: number } | null>(null);
   // What the press in progress is already doing, captured on mousedown because by mouseup it
-  // has closed the menu and cleared the selection. 'dismiss' (clearing a selection, closing the
-  // picker, leaving a text editor) keeps a shape tool from inserting on the same click, but the
+  // has closed the menu and cleared the selection. 'dismiss' (clearing a selection,
+  // leaving a text editor) keeps a shape tool from inserting on the same click, but the
   // picker still opens: it commits to nothing, and a click that shows nothing reads as missed.
-  // 'busy' (closing the right-click menu, a transient mode) rules out both.
+  // 'busy' (closing the picker or the right-click menu, a transient mode) rules out both.
   const pressRole = useRef<'free' | 'dismiss' | 'busy'>('free');
   const [hoverId, setHoverId] = useState<string | null>(null);
   const [guides, setGuides] = useState<{ vx?: number; hy?: number }>({});
@@ -865,9 +865,9 @@ export function Canvas({
 
   const onMouseDown = (e: PointerDownInfo, replayed = false) => {
     pressRole.current =
-      mode !== 'normal' || (state.contextMenu && !state.contextMenu.picker)
+      mode !== 'normal' || state.contextMenu
         ? 'busy'
-        : replayed || state.contextMenu || state.selectedIds.length > 0
+        : replayed || state.selectedIds.length > 0
           ? 'dismiss'
           : 'free';
     if (mode === 'insert') {
