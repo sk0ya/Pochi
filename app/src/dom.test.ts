@@ -21,4 +21,11 @@ describe('flowKey', () => {
     expect(press('l', 'KeyL', { ctrlKey: true })).toBeNull();
     expect(press('Enter', 'Enter')).toBeNull();
   });
+
+  it('takes Alt+arrows for the same, as a key remapper sends them', () => {
+    expect(press('ArrowDown', 'ArrowDown')).toEqual({ side: 'bottom', grow: false });
+    expect(press('ArrowLeft', 'KeyH')).toEqual({ side: 'left', grow: false });
+    expect(press('Process', 'ArrowRight', { shiftKey: true })).toEqual({ side: 'right', grow: true });
+    expect(press('ArrowUp', 'ArrowUp', { altKey: false })).toBeNull();
+  });
 });
