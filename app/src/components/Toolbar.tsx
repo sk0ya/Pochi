@@ -22,10 +22,6 @@ const TOOLS: Array<[MouseTool, ReactNode, string, string]> = [
   ['text', 'T', 'Text', 'クリックでテキスト (t)'],
 ];
 
-/** Tools that hand back to Select after one use, unless double-clicked to stay on. */
-const ONE_SHOT = new Set<MouseTool>(['rect', 'ellipse', 'diamond', 'triangle', 'frame', 'arrow', 'text']);
-const LOCK_HINT = '。1回描くと選択に戻る(ダブルクリックで続けて描く)';
-
 function HandIcon() {
   return (
     <svg className="toolbar-action-icon" viewBox="0 0 20 20" aria-hidden="true">
@@ -264,10 +260,9 @@ export function Toolbar({
         <Fragment key={tool}>
         {tool === 'rect' && <span className="sep" />}
         <button
-          className={`icon-btn${state.tool === tool ? ' active' : ''}${state.tool === tool && state.toolLocked ? ' locked' : ''}`}
+          className={`icon-btn${state.tool === tool ? ' active' : ''}`}
           onClick={() => dispatch({ type: 'SET_TOOL', tool })}
-          onDoubleClick={() => dispatch({ type: 'SET_TOOL', tool, lock: ONE_SHOT.has(tool) })}
-          title={`${name} (${TOOL_KEYS[tool].join(' / ')}) — ${desc}${ONE_SHOT.has(tool) ? LOCK_HINT : ''}`}
+          title={`${name} (${TOOL_KEYS[tool].join(' / ')}) — ${desc}`}
         >
           {icon}
         </button>

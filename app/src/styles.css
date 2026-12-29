@@ -1187,10 +1187,6 @@ textarea[data-vim]:not([data-vim='insert'])::selection {
   color: #16171b;
 }
 
-.toolbar button.icon-btn.locked {
-  box-shadow: inset 0 -2px 0 var(--accent);
-}
-
 /* adjustments floating next to the selection (SelectionBar) */
 .selection-bar {
   position: absolute;

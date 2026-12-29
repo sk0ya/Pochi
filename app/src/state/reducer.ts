@@ -82,6 +82,9 @@ export type MouseTool =
   | 'arrow'
   | 'text';
 
+/** The tool one starts with, and goes back to on putting a drawing tool down. */
+const DEFAULT_TOOL: MouseTool = 'hand';
+
 /**
  * Keys that pick a mouse tool. Each tool gets a mnemonic letter and (but for the hand, there
  * being only ten) a digit, in the toolbar's left-to-right order. The pen has only its digit and
@@ -224,8 +227,6 @@ export interface EditorState {
   clipboard: Clipboard | null;
   lastEdit: LastEdit | null;
   tool: MouseTool;
-  /** Insert tools fall back to Select after one use unless locked (toolbar double-click). */
-  toolLocked: boolean;
   /** Freehand stroke being drawn (sketch tool). */
   sketch: Pt[] | null;
   /** Label search prompt: text typed so far. */
@@ -304,8 +305,7 @@ export type Action =
   | { type: 'SEARCH_STEP'; dir: 1 | -1 }
   /** `.`: the last edit again, at the pointer. */
   | { type: 'REPEAT'; at?: Pt }
-  /** `lock` keeps an insert tool active after use instead of falling back to Select. */
-  | { type: 'SET_TOOL'; tool: MouseTool; lock?: boolean }
+  | { type: 'SET_TOOL'; tool: MouseTool }
   | { type: 'START_DRAW_AT'; kind: DrawKind; p: Pt }
   | { type: 'START_ARROW_AT'; p: Pt; shapeId?: string }
   /** `link`: a connector whose loose far end should attach to what's inserted. */
@@ -424,8 +424,7 @@ export function initialState(doc: Doc | null, vim: boolean, fileName: string | n
     hint: null,
     clipboard: null,
     lastEdit: null,
-    tool: 'select',
-    toolLocked: false,
+    tool: DEFAULT_TOOL,
     sketch: null,
     search: '',
     lastSearch: null,
@@ -639,20 +638,12 @@ function leaveGroup(state: EditorState): EditorState | null {
   return ids.length ? { ...state, enteredGroup: null, selectedIds: ids, msg: '' } : null;
 }
 
-/** Insert tools are for one use: once something has been made the pointer goes back to being a
- * pointer, so the next drag moves what was just drawn instead of drawing over it. Auto and Pen
- * stay on, since drawing by hand is a string of strokes. */
-function releasedTool(state: EditorState): Pick<EditorState, 'tool'> {
-  const sticky = state.toolLocked || state.tool === 'sketch' || state.tool === 'pen' || state.tool === 'hand';
-  return { tool: sticky ? state.tool : 'select' };
-}
-
-/** Picks up a tool. One that makes things lets go of the selection first: a click that clears a
+/** Picks up a tool, which then stays on until another is picked or Esc puts it down. One that makes things lets go of the selection first: a click that clears a
  * selection does only that, so with the last shape still selected the new tool's first click
  * would vanish. Select and Hand act on the selection, so they keep it. */
-function pickTool(state: EditorState, tool: MouseTool, lock = false): EditorState {
+function pickTool(state: EditorState, tool: MouseTool): EditorState {
   const keeps = tool === 'select' || tool === 'hand';
-  return { ...state, tool, toolLocked: lock, selectedIds: keeps ? state.selectedIds : [] };
+  return { ...state, tool, selectedIds: keeps ? state.selectedIds : [] };
 }
 
 function confirmDraw(state: EditorState): EditorState {
@@ -678,7 +669,6 @@ function drawEdit(shapeKind: DrawKind, { w, h, direction }: Shape): LastEdit {
 function editNew(state: EditorState, doc: Doc, shape: Shape): EditorState {
   return {
     ...state,
-    ...releasedTool(state),
     base: state.doc,
     doc,
     mode: 'insert',
@@ -876,7 +866,6 @@ function confirmArrow(state: EditorState): EditorState {
     connectTarget: null,
     selectedIds: [c.id],
     msg: 'connected',
-    ...releasedTool(state),
   });
 }
 
@@ -993,7 +982,6 @@ function startEdit(state: EditorState, id: string, keys = ''): EditorState {
     activeId: id,
     // Editing one member of a group is working inside it, so it stays the one selected after.
     enteredGroup: groupIdOf(state.doc, id) ?? null,
-    ...releasedTool(state),
   };
 }
 
@@ -1303,7 +1291,10 @@ function handleKey(state: EditorState, key: string, ctrl: boolean, shift: boolea
     if (state.base !== null || state.marquee !== null || state.sketch !== null) {
       return cancelTransient(state, { selectedIds: [], msg: 'cancelled', showHelp: false });
     }
-    return leaveGroup(state) ?? { ...state, selectedIds: [], msg: '', showHelp: false };
+    // With nothing left to let go of, the drawing tool itself is put down.
+    const puts = !state.selectedIds.length && !state.showHelp && state.tool !== 'select';
+    const tool = puts ? DEFAULT_TOOL : state.tool;
+    return leaveGroup(state) ?? { ...state, tool, selectedIds: [], msg: '', showHelp: false };
   }
   if (key === 'Delete' || key === 'Backspace' || key === 'd' || key === 'x') {
     if (!state.selectedIds.length) return state;
@@ -1813,7 +1804,7 @@ function reduceCore(state: EditorState, action: Action): EditorState {
       return state.mode === 'normal' ? repeatLastEdit(action.at ? { ...state, cursor: action.at } : state) : state;
 
     case 'SET_TOOL':
-      return pickTool(state, action.tool, action.lock);
+      return pickTool(state, action.tool);
 
     case 'START_DRAW_AT': {
       const p = pointerPt(state, action.p);

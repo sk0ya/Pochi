@@ -1115,7 +1115,7 @@ describe('tool shortcuts', () => {
 
   it('picks a tool by its letter and by its digit', () => {
     let st = initialState(null, false);
-    expect(st.tool).toBe('select');
+    expect(st.tool).toBe('hand');
     expect(press(st, 'r').tool).toBe('rect');
     expect(press(st, '4').tool).toBe('rect');
     expect(press(st, 'v').tool).toBe('select');
@@ -1138,7 +1138,7 @@ describe('tool shortcuts', () => {
     };
     let st = { ...initialState(doc, false), selectedIds: ['s1'] };
     st = press(st, 'ArrowRight');
-    expect(st.tool).toBe('select');
+    expect(st.tool).toBe('hand');
     expect(st.doc.shapes[0].x).toBeGreaterThan(100);
   });
 });
@@ -2116,10 +2116,16 @@ describe('insert tools', () => {
     return reduce(s, { type: 'CLICK', p: { x: GRID * 5, y: GRID * 5 } });
   };
 
-  it('hand back to Select after one use unless locked', () => {
-    const st = initialState(null, false);
-    expect(draw(reduce(st, { type: 'SET_TOOL', tool: 'rect' })).tool).toBe('select');
-    expect(draw(reduce(st, { type: 'SET_TOOL', tool: 'rect', lock: true })).tool).toBe('rect');
+  it('stay on after use, until Esc with nothing selected', () => {
+    const esc = (s: EditorState) => reduce(s, { type: 'KEY', key: 'Escape', ctrl: false, shift: false });
+    let st = draw(reduce(initialState(null, false), { type: 'SET_TOOL', tool: 'rect' }));
+    expect(st.tool).toBe('rect');
+    st = reduce(st, { type: 'INSERT_COMMIT', label: '' });
+    expect(st.selectedIds).toHaveLength(1);
+    st = esc(st);
+    expect([st.tool, st.selectedIds]).toEqual(['rect', []]);
+    expect(esc(st).tool).toBe('hand');
+    expect(esc(reduce(st, { type: 'SET_TOOL', tool: 'select' })).tool).toBe('select');
   });
 });
 

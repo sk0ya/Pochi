@@ -1368,6 +1368,9 @@ export function Canvas({
               type: 'TEXT_AT',
               p: { x: (d.startWorld.x + end.x) / 2, y: (d.startWorld.y + end.y) / 2 },
             });
+          } else if (!d.id && pressDismisses.current) {
+            // Clicking away from a text just written finishes it, and doesn't begin another.
+            clickAt(e, undefined);
           } else {
             dispatch(d.id ? { type: 'START_INSERT', id: d.id } : { type: 'TEXT_AT', p: toWorld(e) });
           }
