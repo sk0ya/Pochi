@@ -35,14 +35,13 @@ import { FrameworkSidebar } from './components/FrameworkSidebar';
 import { RemoteCursors } from './components/RemoteCursors';
 import { StatusBar } from './components/StatusBar';
 import { TemplateSidebar } from './components/TemplateSidebar';
-import { TextBar } from './components/TextBar';
+import { CommandBar } from './components/CommandBar';
 import { TextEditOverlay } from './components/TextEditOverlay';
 import { Toolbar } from './components/Toolbar';
 import { docToExcalidraw, excalidrawToDoc } from './excalidraw';
 import { flowKey, isArmedEditor, isTextEntry, stepSide } from './dom';
 import * as library from './library';
 import type { LibraryEntry, LibraryIndex } from './library';
-import { parseDiagram } from './model/diagramText';
 import { hasText, toMermaid, toOutline } from './model/diagramWrite';
 import { findShape, frameContainedIds, subsetDoc } from './model/doc';
 import { encodeImageForStorage, heavyImageShapes, shouldReencodeImage } from './model/image';
@@ -1149,7 +1148,7 @@ export default function App() {
     }
   }, []);
 
-  /** Copies the selection (or everything) as text the text bar can read back. */
+  /** Copies the selection (or everything) as text. */
   const doCopyText = useCallback(async (format: 'mermaid' | 'outline') => {
     const s = stateRef.current;
     const target = s.selectedIds.length ? subsetDoc(s.doc, frameContainedIds(s.doc, s.selectedIds)) : s.doc;
@@ -1276,10 +1275,11 @@ export default function App() {
     dispatch({ type: 'REVEAL_SELECTION', ...viewport() });
   }, [viewport]);
 
-  const [textBar, setTextBar] = useState<{ slash: boolean } | null>(null);
-  const closeTextBar = useCallback(() => setTextBar(null), []);
+  /** Null while closed. A new object each time it's opened, which puts the focus back in it. */
+  const [commandBar, setCommandBar] = useState<object | null>(null);
+  const closeCommandBar = useCallback(() => setCommandBar(null), []);
 
-  /** Every command there is, for the text bar's `/`. */
+  /** Every command there is, for the command bar. */
   const commands = useMemo((): Command[] => {
     const themes = ['light', 'dark'];
     /** Runs an export with its optional theme argument (see parseExportTheme). */
@@ -1304,7 +1304,7 @@ export default function App() {
         desc: '文字で図形や矢印を探す',
         run: (words) => {
           // Out of the bar, so that the prompt gets the keys.
-          if (!words.length) closeTextBar();
+          if (!words.length) closeCommandBar();
           dispatch({ type: 'SEARCH_OPEN' });
           if (!words.length) return;
           dispatch({ type: 'SEARCH_SET', text: words.join(' ') });
@@ -1364,7 +1364,7 @@ export default function App() {
         desc: '使い方',
         run: () => {
           // Out of the bar, so that Esc closes the help.
-          closeTextBar();
+          closeCommandBar();
           dispatch({ type: 'TOGGLE_HELP' });
         },
       },
@@ -1379,7 +1379,7 @@ export default function App() {
       },
       { names: ['q', 'quit'], desc: '終了', run: () => window.close() },
     ];
-  }, [save, open, requestNew, doExportSvg, doExportExcalidraw, doCopyPng, doCopyText, doShare, doOptimize, startCollab, leaveCollab, closeTextBar, search, viewport]);
+  }, [save, open, requestNew, doExportSvg, doExportExcalidraw, doCopyPng, doCopyText, doShare, doOptimize, startCollab, leaveCollab, closeCommandBar, search, viewport]);
 
   const runLine = useCallback(
     async (raw: string) => {
@@ -1390,22 +1390,6 @@ export default function App() {
       else if ((await command.run(args)) === false) dispatch({ type: 'MSG', msg: usage(command) });
     },
     [commands],
-  );
-  const drawText = useCallback(
-    (text: string): boolean => {
-      const graph = parseDiagram(text);
-      if ('error' in graph) {
-        dispatch({ type: 'MSG', msg: graph.error });
-        return false;
-      }
-      dispatch({ type: 'ADD_DIAGRAM', graph, view: visibleRect() });
-      dispatch({ type: 'REVEAL_SELECTION', ...viewport() });
-      if (graph.skipped.length) {
-        dispatch({ type: 'MSG', msg: `${graph.skipped.length}行は読めませんでした: ${graph.skipped[0]}` });
-      }
-      return true;
-    },
-    [viewport, visibleRect],
   );
 
   /** An arrow key, or Alt+hjkl: moves the selection; with none, the canvas. */
@@ -1541,7 +1525,7 @@ export default function App() {
       }
       if ((e.key === '/' || e.key === '／' || e.key === ':') && s.mode === 'normal' && !e.ctrlKey && !e.altKey && !e.metaKey) {
         e.preventDefault();
-        setTextBar({ slash: true });
+        setCommandBar({});
         return;
       }
       if (e.ctrlKey && e.key === 'f' && s.mode === 'normal') {
@@ -1558,7 +1542,7 @@ export default function App() {
       }
       if (e.ctrlKey && e.key === 'k' && s.mode === 'normal') {
         e.preventDefault();
-        setTextBar({ slash: false });
+        setCommandBar({});
         return;
       }
       if (e.ctrlKey && e.key === '0') {
@@ -1709,8 +1693,8 @@ export default function App() {
         recentFiles={isDesktop ? recentFiles : []}
         onOpenRecent={(path) => void openRecent(path)}
         onRemoveRecent={removeRecentFile}
-        textBarOpen={!!textBar}
-        onToggleTextBar={() => (textBar ? closeTextBar() : setTextBar({ slash: false }))}
+        commandBarOpen={!!commandBar}
+        onToggleCommandBar={() => (commandBar ? closeCommandBar() : setCommandBar({}))}
         canOpenFiles={!hostOwnsDoc}
         collab={collabRoom ? { ...collabRoom, peers: collabPeers.length } : null}
         onToggleCollab={() => {
@@ -1764,13 +1748,11 @@ export default function App() {
           <ContextMenu state={state} dispatch={dispatch} onInsertImage={(at) => void importImage(at)} />
         </div>
       </div>
-      <TextBar
-        open={textBar}
-        vim={state.vim}
+      <CommandBar
+        open={commandBar}
         commands={commands}
-        onDraw={drawText}
         onCommand={(line) => void runLine(line)}
-        onClose={closeTextBar}
+        onClose={closeCommandBar}
       />
       <StatusBar
         state={state}

@@ -89,35 +89,6 @@ const CONNECT: HelpTab = {
   ],
 };
 
-const WRITE_DIAGRAM: HelpTab = {
-  id: 'text-diagram',
-  label: '文字で描く',
-  groups: [
-    {
-      title: '入力欄',
-      items: [
-        { what: '入力欄を開く', keys: ['Ctrl+K'], how: ['⋯ → 文字で描く'] },
-        { what: '図にする', keys: ['Enter'], note: '気に入らなければ Ctrl+Z 1回で消える' },
-        { what: '改行 / 字下げ', keys: ['Shift+Enter', 'Tab'] },
-        { what: '前に入力したものを出す', keys: ['↑'] },
-        { what: '閉じる', keys: ['Esc'] },
-      ],
-    },
-    {
-      title: '書き方',
-      items: [
-        { what: '矢印でつなぐ', how: ['受付 -> 審査 -> 承認'], note: '同じ名前は同じ図形になる。すでにある図形の名前を書くと、そこから伸びる' },
-        { what: '矢印に文字をつける', how: ['審査 -> |OK| 承認'] },
-        { what: '両向き / 矢じりなし / 破線', how: ['A <-> B', 'A --- B', 'A -.-> B'] },
-        { what: 'ひし形 / 楕円', how: ['{判定}', '(開始)'] },
-        { what: '箇条書きを図にする', how: ['- 項目'], note: '次の行を字下げすると、上の項目から矢印でつながる' },
-        { what: 'Mermaidを図にする', how: ['貼り付け'], note: 'flowchart / graph に対応。subgraph はフレームになる' },
-        { what: '矢印の記号を文字として使う', how: ['"a -> b"', '`a -> b`'] },
-      ],
-    },
-  ],
-};
-
 const MOVE: HelpTab = {
   id: 'move',
   label: '選ぶ・動かす',
@@ -263,7 +234,7 @@ const share = (desktop: boolean): HelpTab => ({
         { what: '画像としてコピー', keys: ['Ctrl+Alt+C'], how: ['PNG ボタン'], note: '選択中の図形だけ。選んでいなければ全体。コピーできないときは diagram.png をダウンロードする' },
         { what: 'URLで渡す', how: ['File ▾ → Share', '/share'] },
         { what: 'SVG / Excalidrawで書き出す', how: ['File ▾', '/export'] },
-        { what: 'Mermaid / 箇条書きとしてコピー', how: ['File ▾', '/mermaid', '/outline'], note: '「文字で描く」の入力欄に貼ると図に戻る。位置・大きさ・色は残らない。箇条書きではフレームも残らない' },
+        { what: 'Mermaid / 箇条書きとしてコピー', how: ['File ▾', '/mermaid', '/outline'], note: '位置・大きさ・色は残らない。箇条書きではフレームも残らない' },
       ],
     },
     {
@@ -284,7 +255,7 @@ const VIM: HelpTab = {
       title: '文字を編集するときだけのVimキー',
       items: [
         { what: 'オン / オフ', how: ['⋯ → 文字編集でVimのキーを使う', '/vim'], note: '図形の操作は、オンでもオフでも変わらない' },
-        { what: 'INSERT → NORMAL → 確定', keys: ['Esc'], note: '文字のある図形は NORMAL、空の図形や i a I A o O で開いたときは INSERT で始まる。下の入力欄では、NORMAL の Esc で閉じる' },
+        { what: 'INSERT → NORMAL → 確定', keys: ['Esc'], note: '文字のある図形は NORMAL、空の図形や i a I A o O で開いたときは INSERT で始まる' },
         { what: 'すぐに確定', keys: ['Enter'], note: 'どのモードでも' },
       ],
     },
@@ -316,7 +287,7 @@ const COMMAND_NOTES: Record<string, string> = {
   optimize: '画質は少し落ちるが、Ctrl+Z で戻せる。SVGアイコンとGIFは対象外。新しく貼る画像は自動で縮小される',
 };
 
-/** Straight from the table the text bar runs, so that none is missing. */
+/** Straight from the table the command bar runs, so that none is missing. */
 const commandTab = (commands: Command[]): HelpTab => ({
   id: 'commands',
   label: 'コマンド',
@@ -324,7 +295,8 @@ const commandTab = (commands: Command[]): HelpTab => ({
     {
       title: '使い方',
       items: [
-        { what: 'コマンドを打つ', keys: ['/', ':'], note: '候補が出るので、↑↓ で選んで Enter。Tab で補完' },
+        { what: 'コマンドを打つ', keys: ['/', ':', 'Ctrl+K'], how: ['⋯ → コマンド'], note: '候補が出るので、↑↓ で選んで Enter。Tab で補完。Esc で閉じる' },
+        { what: '前に打ったコマンドを出す', keys: ['↑'], note: '入力欄を空にしてから' },
       ],
     },
     {
@@ -339,7 +311,7 @@ const commandTab = (commands: Command[]): HelpTab => ({
 });
 
 export function helpTabs(commands: Command[], desktop: boolean): HelpTab[] {
-  return [DRAW, CONNECT, WRITE_DIAGRAM, MOVE, EDIT, TEXT, VIEW, share(desktop), commandTab(commands), VIM];
+  return [DRAW, CONNECT, MOVE, EDIT, TEXT, VIEW, share(desktop), commandTab(commands), VIM];
 }
 
 const fold = (s: string) => s.normalize('NFKC').toLowerCase();

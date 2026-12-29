@@ -45,7 +45,7 @@ function HandIcon() {
   );
 }
 
-function TextBarIcon() {
+function CommandIcon() {
   return (
     <svg className="toolbar-action-icon" viewBox="0 0 20 20" aria-hidden="true">
       <rect x="2.25" y="3.25" width="15.5" height="13.5" rx="2" />
@@ -279,8 +279,8 @@ export function Toolbar({
   recentFiles,
   onOpenRecent,
   onRemoveRecent,
-  textBarOpen,
-  onToggleTextBar,
+  commandBarOpen,
+  onToggleCommandBar,
   canOpenFiles,
   collab,
   onToggleCollab,
@@ -305,8 +305,8 @@ export function Toolbar({
   recentFiles: RecentFile[];
   onOpenRecent: (path: string) => void;
   onRemoveRecent: (path: string) => void;
-  textBarOpen: boolean;
-  onToggleTextBar: () => void;
+  commandBarOpen: boolean;
+  onToggleCommandBar: () => void;
   /** See FileMenu: false hides New/Open/recent because the host chooses the file. */
   canOpenFiles: boolean;
   /** Active collab room, if any; `peers` counts the *other* participants, and `locked`
@@ -388,12 +388,12 @@ export function Toolbar({
               画像を追加
             </button>
             <button
-              className={`menu-row${textBarOpen ? ' active' : ''}`}
-              onClick={run(onToggleTextBar)}
-              title="画面の下に入力欄を出す。「受付 -> 審査」、箇条書き、Mermaid、/ でコマンド"
+              className={`menu-row${commandBarOpen ? ' active' : ''}`}
+              onClick={run(onToggleCommandBar)}
+              title="画面の下に入力欄を出す。/ でも開く"
             >
-              <span className="menu-icon"><TextBarIcon /></span>
-              文字で描く
+              <span className="menu-icon"><CommandIcon /></span>
+              コマンド
               <span className="menu-key">Ctrl+K</span>
             </button>
             <button

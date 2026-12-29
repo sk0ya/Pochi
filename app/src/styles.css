@@ -1894,8 +1894,8 @@ textarea[data-vim]:not([data-vim='insert'])::selection {
   cursor: default;
 }
 
-/* text bar: a diagram written as text, and slash commands */
-.textbar {
+/* command bar */
+.commandbar {
   position: relative;
   display: flex;
   align-items: flex-start;
@@ -1905,12 +1905,10 @@ textarea[data-vim]:not([data-vim='insert'])::selection {
   border-top: 1px solid var(--border);
 }
 
-.textbar-input {
+.commandbar-input {
   flex: 1;
   min-width: 0;
-  max-height: 40vh;
   padding: 5px 9px;
-  resize: none;
   border: 1px solid var(--border);
   border-radius: 6px;
   outline: none;
@@ -1921,22 +1919,22 @@ textarea[data-vim]:not([data-vim='insert'])::selection {
   line-height: 20px;
 }
 
-.textbar-input:focus {
+.commandbar-input:focus {
   border-color: var(--accent);
 }
 
-.textbar-input::placeholder {
+.commandbar-input::placeholder {
   color: var(--muted);
 }
 
-.textbar-keys {
+.commandbar-keys {
   padding-top: 7px;
   color: var(--muted);
   font-size: 11px;
   white-space: nowrap;
 }
 
-.textbar-close {
+.commandbar-close {
   margin-top: 4px;
   padding: 3px 7px;
   border: none;
@@ -1946,12 +1944,12 @@ textarea[data-vim]:not([data-vim='insert'])::selection {
   cursor: pointer;
 }
 
-.textbar-close:hover {
+.commandbar-close:hover {
   background: var(--hover);
   color: var(--text);
 }
 
-.textbar-list {
+.commandbar-list {
   position: absolute;
   left: 10px;
   bottom: calc(100% + 4px);
@@ -1968,7 +1966,7 @@ textarea[data-vim]:not([data-vim='insert'])::selection {
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
 }
 
-.textbar-list li {
+.commandbar-list li {
   display: flex;
   gap: 8px;
   align-items: baseline;
@@ -1977,23 +1975,23 @@ textarea[data-vim]:not([data-vim='insert'])::selection {
   cursor: pointer;
 }
 
-.textbar-list li.picked {
+.commandbar-list li.picked {
   background: var(--active-bg);
   color: var(--active-text);
 }
 
-.textbar-name,
-.textbar-args {
+.commandbar-name,
+.commandbar-args {
   font-family: ui-monospace, Consolas, monospace;
   white-space: nowrap;
 }
 
-.textbar-args {
+.commandbar-args {
   color: var(--muted);
   font-size: 11px;
 }
 
-.textbar-desc {
+.commandbar-desc {
   margin-left: auto;
   color: var(--muted);
   font-size: 12px;
@@ -2001,7 +1999,7 @@ textarea[data-vim]:not([data-vim='insert'])::selection {
 }
 
 @media (max-width: 760px) {
-  .textbar-keys {
+  .commandbar-keys {
     display: none;
   }
 }

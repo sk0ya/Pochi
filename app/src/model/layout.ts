@@ -19,8 +19,7 @@ import { GRID, snap, snapUp } from './types';
  * then line them up — written out here because the whole of it is shorter than the glue a
  * library would need.
  *
- * `layoutGraph` knows nothing about documents, so text turned into a diagram is placed by the
- * same rules as one being tidied (`tidyDoc`).
+ * `layoutGraph` knows nothing about documents; `tidyDoc` applies it to one.
  */
 
 /** Which way the arrows run. Only these two: the reading directions. */

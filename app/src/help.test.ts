@@ -13,8 +13,8 @@ const found = (query: string) =>
 
 describe('help', () => {
   it('lists every command with what may follow it', () => {
-    const how = tabs.find((t) => t.id === 'commands')!.groups.flatMap((g) => g.items.flatMap((i) => i.how ?? []));
-    expect(how).toEqual(['/tidy [right|down]', '/q']);
+    const list = tabs.find((t) => t.id === 'commands')!.groups.find((g) => g.title === '一覧')!;
+    expect(list.items.flatMap((i) => i.how ?? [])).toEqual(['/tidy [right|down]', '/q']);
   });
 
   it('lists the keys of every tool', () => {

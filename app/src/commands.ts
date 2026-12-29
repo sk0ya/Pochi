@@ -1,4 +1,4 @@
-/** The commands, as run from the text bar (`/svg`). The
+/** The commands, as run from the command bar (`/svg`). The
  * table itself is built in App.tsx, where what they do lives; this is what's needed to find one
  * and to suggest them while typing. */
 export interface Command {
@@ -22,15 +22,11 @@ export function usage(c: Command): string {
   return `usage: /${c.names[0]}${rest}`;
 }
 
-/** The text after the slash if `text` is a command being typed, else null. A line that goes on
- * like a diagram is one (`/api -> DB`), unless it starts with a real command. Typed with Japanese
- * input on, a command arrives in full-width characters. */
-export function slashText(table: Command[], text: string): string | null {
-  if (!/^\s*[/／]/.test(text) || text.trim().includes('\n')) return null;
-  const line = text.normalize('NFKC').trimStart().slice(1);
-  const name = line.trim().split(/\s+/)[0];
-  if (/->|→|---/.test(line) && !findCommand(table, name)) return null;
-  return line;
+/** What's typed in the command bar without its slash, which may be left out; null if nothing is.
+ * Typed with Japanese input on, a command arrives in full-width characters. */
+export function commandLine(text: string): string | null {
+  const line = text.normalize('NFKC').trimStart();
+  return line ? line.replace(/^[/:]/, '') : null;
 }
 
 export interface Suggestion {

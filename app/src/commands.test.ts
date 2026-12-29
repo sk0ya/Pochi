@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { findCommand, slashText, suggest, usage } from './commands';
+import { commandLine, findCommand, suggest, usage } from './commands';
 import type { Command } from './commands';
 
 const run = () => {};
@@ -17,12 +17,12 @@ describe('commands', () => {
     expect(usage(table[3])).toBe('usage: /svg [light|dark]');
   });
 
-  it('tells a command from a diagram', () => {
-    expect(slashText(table, '/svg dark')).toBe('svg dark');
-    expect(slashText(table, '／ｓｖｇ')).toBe('svg');
-    expect(slashText(table, '/api -> DB')).toBeNull();
-    expect(slashText(table, '/a\n/b')).toBeNull();
-    expect(slashText(table, 'a / b')).toBeNull();
+  it('reads a command with or without its slash, full-width too', () => {
+    expect(commandLine('/svg dark')).toBe('svg dark');
+    expect(commandLine('svg dark')).toBe('svg dark');
+    expect(commandLine('／ｓｖｇ')).toBe('svg');
+    expect(commandLine('/')).toBe('');
+    expect(commandLine(' ')).toBeNull();
   });
 
   it('suggests by name, exact ones first, then by what a command does, then options', () => {

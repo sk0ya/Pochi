@@ -90,18 +90,16 @@ const STEPS: Array<{ title: string; body: ReactNode; tab: string; pic: ReactNode
     ),
   },
   {
-    title: '文字から図を作る',
-    body: <><kbd>Ctrl</kbd>+<kbd>K</kbd> を押して <code>受付 -&gt; 審査 -&gt; 承認</code> と書く</>,
-    tab: 'text-diagram',
+    title: 'コマンドを使う',
+    body: <><kbd>/</kbd> を押して候補から選ぶ。<code>/tidy</code> なら図を並べ直す</>,
+    tab: 'commands',
     pic: (
       <>
-        {['受付', '審査', '承認'].map((t, i) => (
-          <Fragment key={t}>
-            <rect className="pic-shape" x={12 + i * 64} y="24" width="46" height="28" rx="4" />
-            <text x={35 + i * 64} y="43">{t}</text>
-            {i > 0 && <path className="pic-line" d={`M${i * 64 - 4} 38H${i * 64 + 9}M${i * 64 + 4} 34L${i * 64 + 9} 38L${i * 64 + 4} 42`} />}
-          </Fragment>
-        ))}
+        <rect className="pic-menu" x="42" y="10" width="116" height="26" rx="6" />
+        <path className="pic-line" d="M54 19H92M54 27H126" />
+        <rect className="pic-shape" x="42" y="42" width="116" height="26" rx="4" />
+        <text x="68" y="60">/tidy</text>
+        <path className="pic-caret" d="M88 47V63" />
       </>
     ),
   },

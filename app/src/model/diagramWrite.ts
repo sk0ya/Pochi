@@ -1,13 +1,12 @@
-import { parseDiagram } from './diagramText';
 import { findShape, frameOwners } from './doc';
 import { docFlow } from './layout';
 import { plainText } from './richtext';
 import type { Connector, Doc, Shape, ShapeKind } from './types';
 
 /**
- * A diagram as text, in forms model/diagramText.ts reads back. Mermaid keeps the kinds of shape,
- * the frames and the line styles; the list is for reading, and keeps just the words, the arrows,
- * and diamonds and ellipses. Neither keeps positions, sizes or colours.
+ * A diagram as text, to paste elsewhere. Mermaid keeps the kinds of shape, the frames and the
+ * line styles; the list is for reading, and keeps just the words, the arrows, and diamonds and
+ * ellipses. Neither keeps positions, sizes or colours.
  */
 
 interface Edge {
@@ -95,16 +94,8 @@ export function toMermaid(doc: Doc): string {
 
 /* ---- list ---- */
 
-const quote = (s: string) => `"${s.replace(/[\\"]/g, '\\$&').replace(/\n/g, '\\n')}"`;
-
-/** `label` as it has to be written to be read back as itself: plain if it can be. */
-function listText(label: string): string {
-  const read = parseDiagram(`- ${label}\n${label} -> x`);
-  const same =
-    !('error' in read) && !read.dir && read.nodes.length === 2 && read.edges.length === 1 &&
-    read.nodes[0].label === label && read.nodes[0].kind === 'rect';
-  return same && !label.includes('|') ? label : quote(label);
-}
+/** A label on the one line an item has. */
+const listText = (label: string) => label.trim().replace(/\s*\n\s*/g, ' ');
 
 const LIST_MARKS: Partial<Record<ShapeKind, [string, string]>> = { ellipse: ['(', ')'], diamond: ['{', '}'] };
 
@@ -119,16 +110,13 @@ export function toOutline(doc: Doc): string {
   const names = new Map<string, string>();
   const used = new Map<string, string>();
   for (const s of shapes) {
-    const label = labelOf(s);
+    const label = listText(labelOf(s));
     const n = (seen.get(label) ?? 0) + 1;
     seen.set(label, n);
     const tag = n > 1 ? ` {#${n}}` : '';
-    const text = listText(label);
     const [open, close] = LIST_MARKS[s.kind] ?? ['', ''];
-    // Within brackets only quotes keep a bracket of the label's own apart.
-    const inner = open && (label.includes(open) || label.includes(close)) ? quote(label) : text;
-    names.set(s.id, open + inner + close + tag);
-    used.set(s.id, text + tag);
+    names.set(s.id, open + label + close + tag);
+    used.set(s.id, label + tag);
   }
 
   const lines: string[] = [];
@@ -148,7 +136,7 @@ export function toOutline(doc: Doc): string {
       if (done.has(s.id)) continue;
       done.add(s.id);
       if (via) nested.add(via);
-      const label = via?.c.label ? `|${pipeText(via.c.label)}| ` : '';
+      const label = via?.c.label ? `|${listText(via.c.label)}| ` : '';
       lines.push(`${'  '.repeat(depth)}- ${label}${names.get(s.id)}`);
       const next = (out.get(s.id) ?? []).filter((e) => plain(e) && !done.has(e.to.id));
       for (const e of next.reverse()) stack.push({ s: e.to, depth: depth + 1, via: e });
@@ -163,12 +151,10 @@ export function toOutline(doc: Doc): string {
     const dash = e.c.dashed;
     const link =
       e.arrow === 'both' ? (dash ? '<-.->' : '<->') : e.arrow === 'none' ? (dash ? '-.-' : '---') : dash ? '-.->' : '->';
-    lines.push(`${used.get(e.from.id)} ${link} ${e.c.label ? `|${pipeText(e.c.label)}| ` : ''}${used.get(e.to.id)}`);
+    lines.push(`${used.get(e.from.id)} ${link} ${e.c.label ? `|${listText(e.c.label)}| ` : ''}${used.get(e.to.id)}`);
   }
   return lines.length ? `${lines.join('\n')}\n` : '';
 }
-
-const pipeText = (label: string) => (/[|"\n]|^\s|\s$/.test(label) ? quote(label) : label);
 
 /** Whether there's anything in `doc` to write. */
 export function hasText(doc: Doc): boolean {
