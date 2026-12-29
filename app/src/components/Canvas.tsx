@@ -951,14 +951,14 @@ export function Canvas({
       drag.current = { ...newDrag('pan', e), right: true };
       return;
     }
-    // The hand moves the canvas, except where the press lands on what's already selected (or its
-    // handles): having picked something out, a drag on it means that thing.
+    // The hand moves the canvas, except where the press lands on what's already selected or on a
+    // handle, connect dots included: those are aimed at, so a drag there means that thing.
     const target = e.target as Element;
     const pressedId = hitId(target);
-    const holdsSelection =
+    const grabsItem =
       mode === 'normal' &&
       (!!target.getAttribute?.('data-handle') || (!!pressedId && state.selectedIds.includes(pressedId)));
-    if (e.button === 1 || (e.button === 0 && (space.current || (state.tool === 'hand' && !holdsSelection)))) {
+    if (e.button === 1 || (e.button === 0 && (space.current || (state.tool === 'hand' && !grabsItem)))) {
       e.preventDefault();
       drag.current = newDrag('pan', e);
       setIsPanning(true);
@@ -1761,7 +1761,6 @@ export function Canvas({
           />
         ))}
         {hoverShape &&
-          state.tool !== 'hand' &&
           (mode === 'normal' || mode === 'insert') &&
           !drag.current &&
           connectDots(hoverShape, inv)}
